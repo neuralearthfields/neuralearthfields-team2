@@ -8,7 +8,7 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 
 | Task | Agent | Files | Done when | State |
 | --- | --- | --- | --- | --- |
-| Exit ticket: first submission on the leaderboard | Claude | `runs/1207-1751-af-baseline-wrapmlp-s0/out/submission.zip` | Any valid ONNX scored for team T2 by ~19:00, 7 Dec | Candidate ready (baseline, `check` PASS). Waiting for Andrea's yes to upload; Space team assignment not yet confirmed |
+| Exit ticket: first submission on the leaderboard | Claude | `overfit/models.py`, `overfit/train.py` | Our own first model scored for team T2 by ~19:00, 7 Dec | Andrea decided (17:55): skip the baseline upload, submit our first own model instead. Baseline `1207-1751-af-baseline-wrapmlp-s0` stays the fallback. Writing hash-grid and Fourier-MLP trainer |
 | Check the local scorer on real data: download the 5 km parquet and test file to `data/`, run `uv run python scripts/score.py selfcheck`; check `pyarrow` in the MARVIN env | Agent | `scripts/score.py` | selfcheck PASS (E = 3,726,802, test acc ≈ 0.333) | Built 7 Dec, tested on synthetic data only |
 | Ask the organizers the remaining open questions (hash grids, P definition, where the commit hash goes) | Andrea | docs/challenge.md | Answers recorded with dates | Open |
 
