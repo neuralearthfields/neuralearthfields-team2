@@ -19,6 +19,7 @@ import torch.nn.functional as F
 
 from overfit.baseline import load
 from overfit.models import build
+from overfit.rezip import write_zip
 
 
 def parse():
@@ -243,8 +244,7 @@ def main():
     ).save(out / "model.onnx")
     (out / "model.onnx.data").unlink(missing_ok=True)
     strip(out / "model.onnx")
-    with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        z.write(out / "model.onnx", arcname="model.onnx")
+    write_zip(out / "submission.zip", out / "model.onnx")
 
     zip_mb = (out / "submission.zip").stat().st_size / 1e6
     metrics = {
