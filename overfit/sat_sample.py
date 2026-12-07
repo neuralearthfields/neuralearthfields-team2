@@ -90,12 +90,13 @@ def zone_of(lon, lat, shift=0, flip=False):
     return np.char.add(z.astype(str), np.where(north, "N", "S"))
 
 
-def features(lon, lat, root, workers=32, log=print):
-    """Embedding features for points (float64 degrees). Tries the point's UTM zone, then its neighbours."""
+def features(lon, lat, root, workers=32, log=print, passes=4):
+    """Embedding features for points (float64 degrees). Tries the point's UTM zone, then its neighbours
+    (`passes` = how many of: own zone, other hemisphere, zone to the west, zone to the east)."""
     n = len(lon)
     feat, valid = np.zeros((n, DIM), np.float16), np.zeros(n, bool)
     with Pool(workers, initializer=_init, initargs=(root,)) as pool:
-        for shift, flip in ((0, False), (0, True), (-1, False), (1, False)):
+        for shift, flip in ((0, False), (0, True), (-1, False), (1, False))[:passes]:
             todo = np.nonzero(~valid)[0]
             if len(todo) == 0:
                 break

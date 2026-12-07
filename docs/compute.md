@@ -69,6 +69,8 @@ Done once per PC, by the person, with their agent's help. Tested on Andrea's Mac
 | Software | CUDA modules 11.4–12.8; `uv` installs per user into `~/.local/bin`; the starter env above |
 | NEF-MARVIN app | Organizers' experimental app for interactive JupyterLab/VS Code sessions (version 0.2.1). With a team reservation it takes **all** 8 GPUs for 8 h, which blocks both teammates' jobs: do not use it during the event unless both agree. Its tunnel needs an SSH config entry for the compute nodes |
 
+**CPU-only jobs** (downloads, preprocessing): `-g 0`. In the reservation they wait when all 8 GPUs are busy, because each GPU job books 60 GB by default and the node has 500 GB. Use the normal queue instead: `-g 0 -p intelsr_devel -r ""` (1 h limit, 96 cores per node, started within a minute on 7 Dec; compute nodes have internet).
+
 **Packing small jobs.** These models are small. One A40 can usually train several at once. Before launching many 1-GPU jobs, check whether several processes per GPU is faster.
 
 ## Other compute
