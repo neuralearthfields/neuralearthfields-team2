@@ -72,7 +72,7 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 4. QAT learning rate: 3e-5 (MLP) / 1e-4 (grid). 1e-4 / 1e-3 is too noisy.
 5. 6 bits or fewer only work for grids far above the size limit, and then the file is not smaller than int8 of a smaller grid.
 6. L1 on tables shrinks the int8 ZIP ~6 % but costs fp32 errors unless the grid has slack.
-8. Models that only just reach fp32 E = 0 lose 40–300 points in int8 and post-training QAT does not recover them. Next: train through int8 from mid-training (`--qat-from`, run 1207-2022-af-chain-trainqat-s0).
+8. Models that only just reach fp32 E = 0 lose 40–300 points in int8, and post-training QAT does not recover them, even for 30k steps (T16L13F8: 61, T16L12F8: 311; run 1207-2032-af-qat-long-s1). **Training through int8 from 50 % of steps fixes it**: T16L13F8 reaches 0 in the int8 file at 2.911 MB (runs 1207-2022-af-chain-trainqat-s0, 1207-2035-af-chain-tq2-s0). Use `--qat-from 0.5` for every new grid.
 7. Errors fall late under the cosine schedule (T16L12F8: 13 k at 60 %, 106 at 80 %, 15 at the end). Auto-stop checks must come at ≥ 80 % of steps; at 60 % they kill good runs (run 1207-2002-af-chain-small-hard-s0).
 
 ## Overparameterized Interpolator (Ananda's lane): best accuracy on 1 km points
