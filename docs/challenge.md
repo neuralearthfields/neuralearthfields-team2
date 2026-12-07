@@ -109,7 +109,7 @@ Most important first. Get answers in writing (Slack) and write each one here wit
 1. **Hash grids: answered, allowed** (**confirmed**: organizers to Andrea, in person, 7 Dec evening). A learned multi-resolution hash or feature grid (Instant-NGP style, read by interpolation + MLP) is fine: its values are learned weights. What stays banned is storing labels or corrections in a table (rule 1).
 2. **Size definition.** Is P the uploaded file size in MB, with a ZIP counted at its compressed size (Space since 1 December), or stored values (slides)?
 3. **Interpolator rule.** Must the Interpolator entry also get every 5 km label right (E = 0)? Is that checked?
-4. **Submissions.** How many uploads per team per day? Does the best or the last one count?
+4. **Submissions.** Answered: 200 uploads per day; the **best** entry per team counts on each board separately (leaderboard JSON flags `best_efficiency` / `best_interpolator`; after t2-m05 the board kept t2-m04 for the Overfitter, 7 Dec 20:41, confirmed).
 
 **Should ask**
 
