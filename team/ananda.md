@@ -8,6 +8,7 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 
 | Task | Agent | Files | Done when | State |
 | --- | --- | --- | --- | --- |
+| **X2 spatial-context teacher** (Ananda, 7 Dec ~22:35 CET, agreed with Andrea): a small CNN over a patch of AlphaEarth embeddings around each point (instead of one pixel + box means), then label the 1 km grid and train Andrea's student on it; optionally average with a pixel teacher | Ananda's agent | new `interp/ctx.py` only; uses `interp_andrea/` unchanged; own data copy in workspace `akrishna_ext-nef` (Andrea's is not readable by other users) | Context teacher beats the pixel teacher (0.845 held-out 5 km, same split) or is shown not to | Fetching own AlphaEarth 320 m copy (1208-0232-ak-aef-fetch-L5-s0); writing `interp/ctx.py` |
 
 ## Runs
 
@@ -15,6 +16,7 @@ One row per run: add it when you launch, update it when the job ends. Say which 
 
 | Run ID | Idea | Commit / config / seed | Where / job ID | E (5 km) | Size MB | Held-out acc. (set) | Artifact + SHA-256 | State and takeaway |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1208-0232-ak-aef-fetch-L5-s0 | X2 context teacher, data: own copy of AlphaEarth 2021 at 320 m (Andrea's workspace is private to Andrea's user), then per-pixel features at the 5 km and test points | `interp_andrea.sat_fetch --level 5 --workers 128` then `interp_andrea.sat_sample --level 5` | normal queue `intelsr_devel`, job 29547920, CPU only | — | — | — | `~/nef/data/aef` → workspace `/lustre/scratch/data/akrishna_ext-nef/aef` (7 days; ~90 GB) | Running |
 | 1208-0208-ak-b4rc-resirenavg-j6-s0 | B4-RC (rank 2): Fourier bands + Climplicit ReSIREN 1024 x 12, jitter 6 km | `interp/b1_hash.py --model fourier --mlp resiren_avg --width 1024 --depth 12 --lr 5e-4 --jitter-km 6 --min-fit 0 --steps 30000 --eval-every 500 --patience 6` | job 29547384 | — | — | step 1,000: val5 0.7116, test 0.714 | — | **Cancelled** (Ananda's go): ~1,000 steps per 10 min (full run 4-5 h), and ~4-5x B4's CPU cost, too slow for the ensemble's 600 s budget |
 | 1208-0211-ak-b1jit-f10-j6-s2 | Ensemble pool: hash 10 km + jitter 6 km, seed 2 | as seed 1, `--seed 2` | job 29547406 | — | 102.9 | best step 13500: val5 **0.7264**, test 0.742 | `runs/1208-0211-ak-b1jit-f10-j6-s2/out/` | Done: early-stopped at step 16500 |
 | (queued) all-f10-j6-s0, all-f10-j6-s1, all-f20-j6-s0 | Final ensemble members retrained on **all** 5.5 M points (no val5), stopped at each run's val5-best step (13000 / 15500 / 12500) | `interp/b1_hash.py --val-frac 0 --stop-at <step> --jitter-km 6 ...` | jobs 29547782 (s0), 29547790 (s1) running; all-f20 queued | — | — | — | — | **Cancelled** 22:30 CET (Ananda's go): label-only work stopped, since X2 (AlphaEarth teacher + student, Andrea) scores 84.19 % vs ~73.7 % for labels alone; all-f20 and B4 seed 1 never started |
