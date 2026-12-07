@@ -37,7 +37,7 @@ Shared code lives in `nef/` (Andrea owns it; both may change it, AGENTS.md secti
 
 | Award | Run ID | Score | Size (P) | ONNX SHA-256 | Submitted? |
 | --- | --- | --- | --- | --- | --- |
-| Most Efficient Overfitter | 1207-2035-af-chain-tq2-s0 / T16L13F8-fix (trained through int8 from 50 %, run 1207-2022-af-chain-trainqat-s0, then 10k hard int8 QAT; commit c8f46f7) | S = 2.921 (E = 0, official evaluator, local) | 2.92 MB | `dc31aff13adb1a28ca8737dc9ffcf9f3711f9c9ca8930a20ad58e1f2309f7465` | No (held candidate; previous held: T16L14F8 3.153) |
+| Most Efficient Overfitter | 1207-2035-af-chain-tq2-s0 / T16L13F8-60k q1 (trained 60k steps through int8 from 50 %, int8 export, no extra QAT; commit c8f46f7) | S = 2.911 (E = 0, official evaluator, local) | 2.91 MB | `e09970bbc6dd51b23c1c7c9546c0269080df76fd4c19f0d8b60c39eb20c6dbc3` | No (held candidate; also T16L13F8-fix 2.921) |
 | Most Efficient Overfitter | 1207-1909-af-qat-int8-lowlr-bdx-s0 / T16L16F8 (int8 + QAT, commit 23fe191) | S = 3.617 (E = 0, official evaluator, local) | 3.62 MB | `52db3411d62f4bf4211574e44672076048edde7360529da17597472e9d9eedbb` | No (candidate) |
 | Most Efficient Overfitter | 1207-1900-af-qat-int8-T19L16F2-lowlr-s0 (int8 + QAT, commit 2bd2c2e) | **S = 4.142** (E = 0), leaderboard; interpolator 62.43% | 4.14 MB | `20120011d87be27d19944fbe113e4084e6fe32f5be92d2a78508d87114c6234a` | **Yes**, `t2-m04-2bd2c2e`, 19:10 |
 | Most Efficient Overfitter | 1207-1818-af-qat-int8-sweepa-s0 / T18L16F4 (int8 + QAT, commit 2bd2c2e) | **S = 5.312** (E = 0), leaderboard rank 1 (19:05); interpolator 64.25% | 5.31 MB | `162b8a0d71a3d167527c3b261c65cf4fc8b2eb1a42021010768b605b9b50221a` | **Yes**, `t2-m03-2bd2c2e`, 19:02 |
