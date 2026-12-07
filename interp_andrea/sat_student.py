@@ -34,6 +34,9 @@ def parse():
     ap.add_argument("--thin", type=int, default=1, help="use every k-th labelled point (density test)")
     ap.add_argument("--keep", type=float, default=1.0, help="use this share of each label file (they are in random order): "
                     "to fit several sets and a big model on one GPU")
+    ap.add_argument("--gpu-points", type=float, default=0, help="at most this many labelled points on the GPU at a time; "
+                    "the rest waits in RAM and the GPU set moves on every --refresh steps (0 = all on the GPU)")
+    ap.add_argument("--refresh", type=int, default=2000)
     ap.add_argument("--encoder", default="hashgrid")
     ap.add_argument("--width", type=int, default=64)
     ap.add_argument("--depth", type=int, default=2)
@@ -94,33 +97,49 @@ def main():
     parts = sorted(q for tag in args.tag for q in (data / "aef").glob(f"rand_{tag}_part*.npz"))
     assert parts, f"no label files for {args.tag}"
     step_ = max(1, args.thin)
-    xs, ys, ts = [], [], []
+    cpu = []  # per label file: coordinates, best class and (for --soft) second class with both probabilities
     for q in parts:
         z = np.load(q)
         ok = np.arange(0, len(z["label"]), step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
         ok = ok[:int(len(ok) * args.keep)]
-        xs.append(np.column_stack((z["lon"][ok], z["lat"][ok])))
-        ys.append(z["label"][ok])
         if args.soft and "top" in z.files:
-            ts.append(z["top"][ok][:, 1:])  # second class, p1, p2
+            t_ = z["top"][ok][:, 1:]  # second class, p1, p2
         elif args.soft:  # older label sets hold only the best class and its probability
             c = z["conf"][ok]
-            ts.append(np.column_stack((z["label"][ok], c, np.zeros_like(c))))
-    n_g = sum(len(y) for y in ys)
+            t_ = np.column_stack((z["label"][ok], c, np.zeros_like(c)))
+        cpu.append((torch.from_numpy(np.column_stack((z["lon"][ok], z["lat"][ok]))), torch.from_numpy(z["label"][ok]),
+                    torch.from_numpy(t_) if args.soft else None))
+    n_all = sum(len(c[1]) for c in cpu)
+    share = min(1.0, args.gpu_points / n_all) if args.gpu_points > 0 else 1.0
+    if share < 1:  # whole blocks of 1024, so "every 1024th point is never trained on" survives each refresh
+        cpu = [tuple(None if a is None else a[:len(c[1]) // 1024 * 1024] for a in c) for c in cpu]
+    win = [len(c[1]) if share == 1 else int(len(c[1]) * share) // 1024 * 1024 for c in cpu]
+    n_g = sum(win)
     xg, yg = torch.empty((n_g, 2), device=dev), torch.empty(n_g, dtype=torch.uint8, device=dev)  # labels stay uint8
     tg = torch.empty((n_g, 3), dtype=torch.uint8, device=dev) if args.soft else None
-    at = 0
-    while xs:  # copy part by part: never two full copies in memory
-        x_, y_ = xs.pop(0), ys.pop(0)
-        xg[at:at + len(y_)], yg[at:at + len(y_)] = torch.from_numpy(x_).to(dev), torch.from_numpy(y_).to(dev)
-        if args.soft:
-            tg[at:at + len(y_)] = torch.from_numpy(ts.pop(0)).to(dev)
-        at += len(y_)
+
+    def fill(k):
+        """Put window k of every label file on the GPU (file by file: never two full copies in memory)."""
+        at = 0
+        for c, w in zip(cpu, win):
+            n = len(c[1])
+            o = (k * w) % n if n > w else 0
+            first = min(w, n - o)
+            for src, dst in zip(c, (xg, yg, tg)):
+                if src is not None:
+                    dst[at:at + first] = src[o:o + first].to(dev)
+                    if first < w:
+                        dst[at + first:at + w] = src[:w - first].to(dev)
+            at += w
+
+    fill(0)
+    if share == 1:
+        cpu = None
     hold = torch.arange(0, len(yg), 1024, device=dev)
     xt, yt = x5[tr].to(dev), y5[tr].to(dev)
     xv, yv = x5[va].to(dev), y5[va].to(dev)
-    print(f"random points {len(yg):,} from {len(parts)} parts; true 5 km labels {len(yt):,}; held-out {len(yv):,}; "
-          f"load {time.time() - t0:.0f} s", flush=True)
+    print(f"random points {n_all:,} from {len(parts)} parts, {len(yg):,} on the GPU at a time; true 5 km labels {len(yt):,}; "
+          f"held-out {len(yv):,}; load {time.time() - t0:.0f} s", flush=True)
 
     model = (build_sparse(args) if args.sparse else build(args)).to(dev)
     params = sum(p.numel() for p in model.parameters())
@@ -141,6 +160,8 @@ def main():
     sub = sub + (sub % 1024 == 0).long() * (sub + 1 < len(yg)).long()
     log, t0 = [], time.time()
     for step in range(1, args.steps + 1):
+        if cpu is not None and step % args.refresh == 0:
+            fill(step // args.refresh)
         ig = torch.randint(0, len(yg), (args.batch - k,), device=dev)
         ig = ig + (ig % 1024 == 0).long() * (ig + 1 < len(yg)).long()  # skip the never-trained points
         it = torch.randint(0, len(yt), (k,), device=dev)
@@ -185,7 +206,7 @@ def main():
     model.eval()
     acc5 = accuracy(model, x5.to(dev), y5.to(dev))
     metrics = {
-        "run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "random_points": len(yg),
+        "run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "random_points": n_all,
         "acc_heldout_5km": accuracy(model, xv, yv), "heldout_points": len(yv), "heldout_is_honest": not args.use_val_labels,
         "acc_test_2655": accuracy(model, tx, ty), "fidelity_seen": accuracy(model, xg[sub], yg[sub]),
         "fidelity_unseen": accuracy(model, xg[hold], yg[hold]),
