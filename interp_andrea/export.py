@@ -91,9 +91,11 @@ def export(model, out, half=False, zip_level=1, check_points=None, int8=False, l
         zf.write(path, arcname="model.onnx")
     res = {"onnx_mb": path.stat().st_size / 1e6, "zip_mb": (out / "submission.zip").stat().st_size / 1e6,
            "tables": "int8" if int8 else "float16" if half else "float32"}
-    if check_points is not None:
+    try:
         import onnxruntime as ort
-
+    except ImportError:  # not installed on MARVIN: check the file on a PC with scripts/submit.py check
+        ort, res["onnx_check"] = None, "skipped: onnxruntime is not installed"
+    if check_points is not None and ort is not None:
         so = ort.SessionOptions()
         so.intra_op_num_threads = 4
         sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
