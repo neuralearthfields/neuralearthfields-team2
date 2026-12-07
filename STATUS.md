@@ -28,7 +28,7 @@ Each person's agents work only in that person's lane and log their tasks and run
 
 | Person (`id`) | Lane | Owns | Notes file |
 | --- | --- | --- | --- |
-| Andrea (`andrea`) | Most Efficient Overfitter + shared basics (data loading, export, scoring, upload, `scripts/`) | `overfit/` | [team/andrea.md](team/andrea.md) |
+| Andrea (`andrea`) | Most Efficient Overfitter + shared basics (data loading, export, scoring, upload, `scripts/`); also interpolator tests in `interp_andrea/` (Andrea, 7 Dec) | `overfit/`, `interp_andrea/` | [team/andrea.md](team/andrea.md) |
 | Ananda (`ananda`) | Overparameterized Interpolator with satellite data (ideas X2, X3) | `interp/` | [team/ananda.md](team/ananda.md) |
 
 Shared code lives in `nef/` (Andrea owns it; both may change it, AGENTS.md section 5). GPUs: 4 of the node's 8 per person (`scripts/marvin.sh` enforces it).

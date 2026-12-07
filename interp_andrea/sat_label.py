@@ -3,7 +3,7 @@
 The 5 km points are the centres of HEALPix nside 1304; the hidden 1 km grid is assumed to be nside 6520
 (docs/challenge.md). For every nside-6520 pixel centre that has AlphaEarth data, store the teacher's class.
 
-Run: python -m overfit.sat_label --teacher <run out dir> [--nside 6520] [--part 0 --parts 4]
+Run: python -m interp_andrea.sat_label --teacher <run out dir> [--nside 6520] [--part 0 --parts 4]
 Writes $DATA_DIR/aef/grid_<nside>_part<k>of<n>.npz: ipix (uint32, RING order), label (uint8, class index 0-10),
 conf (uint8, top probability * 255).
 """
@@ -17,9 +17,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from overfit import sat_sample
+from interp_andrea import sat_sample
 from overfit.models import build
-from overfit.sat_teacher import from_checkpoint, probs
+from interp_andrea.sat_teacher import from_checkpoint, probs
 
 
 def main():

@@ -1,9 +1,9 @@
-"""Sample the coarse AlphaEarth embeddings (from overfit.sat_fetch) at points (idea X2).
+"""Sample the coarse AlphaEarth embeddings (from interp_andrea.sat_fetch) at points (idea X2).
 
 For each point: the embedding of its own pixel, and the mean over the 3 x 3 and 9 x 9 pixels around it
 (64 values each, de-quantized). Points with no data get zeros and valid = False.
 
-Run: python -m overfit.sat_sample --level 5          # train + test points -> $DATA_DIR/aef/feat_L5_{train,test}.npz
+Run: python -m interp_andrea.sat_sample --level 5          # train + test points -> $DATA_DIR/aef/feat_L5_{train,test}.npz
 Other code calls features(lon, lat, root, workers) for any point set (for example the 1 km grid).
 """
 

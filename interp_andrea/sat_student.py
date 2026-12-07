@@ -1,10 +1,10 @@
 """Student for idea X2: a coordinate network trained on the teacher's labels of the 1 km grid.
 
-Training set: every HEALPix grid point labelled by overfit.sat_label, plus the true 5 km labels.
+Training set: every HEALPix grid point labelled by interp_andrea.sat_label, plus the true 5 km labels.
 The teacher's held-out 10 % of the 5 km points keep the teacher's label here, so the student's accuracy
 on them is an honest estimate of the 1 km score (neither teacher nor student saw their true labels).
 
-Run: python -m overfit.sat_student --teacher <run out dir> --log2t 24 --finest 32768
+Run: python -m interp_andrea.sat_student --teacher <run out dir> --log2t 24 --finest 32768
 Outputs in $OUT_DIR: model.pt, model.onnx, submission.zip, metrics.json.
 """
 
@@ -23,7 +23,7 @@ import torch.nn.functional as F
 
 from overfit.baseline import load
 from overfit.models import build
-from overfit.smooth import shift
+from interp_andrea.smooth import shift
 from overfit.train import strip
 
 
@@ -31,7 +31,7 @@ def parse():
     ap = argparse.ArgumentParser()
     ap.add_argument("--teacher", required=True, help="teacher run out dir (for its seed and held-out share)")
     ap.add_argument("--nside", type=int, default=6520)
-    ap.add_argument("--tag", default="", help="label set from overfit.sat_label --tag (empty = the first set)")
+    ap.add_argument("--tag", default="", help="label set from interp_andrea.sat_label --tag (empty = the first set)")
     ap.add_argument("--encoder", default="hashgrid")
     ap.add_argument("--width", type=int, default=64)
     ap.add_argument("--depth", type=int, default=2)

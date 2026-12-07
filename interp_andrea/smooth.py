@@ -6,8 +6,8 @@ I9  --jitter-km S: every batch, each training point is moved by Gaussian noise (
 I10 --tta-km S --tta-n K: score the mean of the class probabilities at K shifted coordinates around
     each query (a fixed pattern, std S km). --export-tta-km / --export-tta-n put that into the ONNX.
 
-Run: python -m overfit.smooth --jitter-km 5 --encoder hashgrid --log2t 20 --finest 8192
-     python -m overfit.smooth --init <run out dir> --steps 0 --tta-km 2 3 5 8 --tta-n 16
+Run: python -m interp_andrea.smooth --jitter-km 5 --encoder hashgrid --log2t 20 --finest 8192
+     python -m interp_andrea.smooth --init <run out dir> --steps 0 --tta-km 2 3 5 8 --tta-n 16
 Outputs in $OUT_DIR: model.pt (last step), model.onnx, submission.zip, metrics.json.
 Accuracy is on the 2,655 test points (about +-0.9 %): rank ideas with it, confirm on the leaderboard.
 """
@@ -130,7 +130,7 @@ def main():
 
     sig = torch.tensor(args.jitter_km, device=dev)
     pool_idx = None
-    if args.fold is not None:  # same split as overfit.sat_teacher
+    if args.fold is not None:  # same split as interp_andrea.sat_teacher
         perm = torch.randperm(len(y), generator=torch.Generator().manual_seed(args.split_seed)).to(dev)
         rest = perm[int(len(y) * args.val_frac):]
         pool_idx = rest if args.fold < 0 else rest[torch.arange(len(rest), device=dev) % args.folds != args.fold]
@@ -169,7 +169,7 @@ def main():
         torch.save(model.state_dict(), out / "model.pt")
 
     model.eval()
-    if args.fold is not None:  # log-probabilities at every 5 km point and test point, for overfit.sat_prior
+    if args.fold is not None:  # log-probabilities at every 5 km point and test point, for interp_andrea.sat_prior
         import numpy as np
         with torch.inference_mode():
             for name, pts in (('prior_train.npy', x), ('prior_test.npy', tx)):

@@ -4,7 +4,7 @@ Source: public COGs at source.coop/tge-labs/aef (no account). Each file is 8192 
 64 int8 bands and mean overviews. We read one overview level per file with HTTP range requests:
 level 5 = 320 m (256 x 256 px), level 6 = 640 m (128 x 128 px).
 
-Run: python -m overfit.sat_fetch --level 6 [--workers 96] [--limit 100]
+Run: python -m interp_andrea.sat_fetch --level 6 [--workers 96] [--limit 100]
 Writes $DATA_DIR/aef/<year>_L<level>/<zone>/<name>.npy (int8 [64, h, w], row 0 = south, -128 = no data)
 and meta.jsonl (one line per file: path, crs, west, south, pixel size, shape). Safe to rerun: skips done files.
 """

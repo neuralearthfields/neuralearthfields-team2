@@ -1,9 +1,9 @@
 """Teacher for idea X2: classify land cover from AlphaEarth embeddings (+ coordinates), trained on the 5 km labels.
 
-Needs $DATA_DIR/aef/feat_L<level>_{train,test}.npz from overfit.sat_sample.
+Needs $DATA_DIR/aef/feat_L<level>_{train,test}.npz from interp_andrea.sat_sample.
 Held-out check: a random 10 % of the 5 km points (never trained on) and the 2,655 test points.
 
-Run: python -m overfit.sat_teacher --level 5 [--pools 0 1 2] [--no-coords] [--no-emb]
+Run: python -m interp_andrea.sat_teacher --level 5 [--pools 0 1 2] [--no-coords] [--no-emb]
 Outputs in $OUT_DIR: teacher.pt (weights + settings), metrics.json.
 """
 
@@ -69,7 +69,7 @@ def from_checkpoint(path, dev):
 
 
 def prior_features(prior_dir, perm, n_val, folds=4):
-    """Label-vote log-probabilities from overfit.smooth --fold runs: out-of-fold at the training points,
+    """Label-vote log-probabilities from interp_andrea.smooth --fold runs: out-of-fold at the training points,
     the all-folds model at the held-out and test points. Returns (train [N, 11], test [M, 11]) float16."""
     d = Path(prior_dir).expanduser()
     p = np.load(d / "all" / "prior_train.npy").copy()
@@ -104,7 +104,7 @@ def main():
     ap.add_argument("--val-frac", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0, help="model init and batch order")
     ap.add_argument("--split-seed", type=int, default=0, help="which 10 %% is held out: keep it fixed across runs")
-    ap.add_argument("--prior", default=None, help="out dir of an overfit.smooth --fold job (f0..f3, all): label-vote log-probabilities as 11 extra inputs")
+    ap.add_argument("--prior", default=None, help="out dir of an interp_andrea.smooth --fold job (f0..f3, all): label-vote log-probabilities as 11 extra inputs")
     ap.add_argument("--prior-folds", type=int, default=4)
     args = ap.parse_args()
     args.sets = args.sets or [f"L{args.level}"]

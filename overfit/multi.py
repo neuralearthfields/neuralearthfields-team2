@@ -2,7 +2,8 @@
 
 Run: python -m overfit.multi [--slots 3] "name1: --log2t 18 --feats 4" "name2: --log2t 19" ...
 - At most --slots configs run at once; the next starts as soon as one ends, so the GPU stays busy.
-- A spec "name: @quant --init ..." runs overfit.quant instead of overfit.train.
+- A spec "name: @quant --init ..." runs overfit.quant instead of overfit.train;
+  a dotted name runs that module as is: "name: @interp_andrea.sat_teacher --level 5".
 - A spec "name: <train args> | <quant args>" trains, then quantizes that model (--init is added):
   e.g. "T19: --log2t 19 --compile | @quant --qat-steps 30000 --lr 3e-5 --lr-enc 1e-4".
 Each config writes to $OUT_DIR/<name>/ (a quant stage to $OUT_DIR/<name>/q1/);
@@ -39,7 +40,8 @@ def run_spec(out, name, args):
         words = shlex.split(stage)
         module = "overfit.train"
         if words and words[0].startswith("@"):
-            module = "overfit." + words.pop(0)[1:]
+            name = words.pop(0)[1:]
+            module = name if "." in name else "overfit." + name  # "@interp_andrea.smooth" = another package
         if i > 0 and "--init" not in words:
             words += ["--init", str(sub)]
         cmd = [sys.executable, "-m", module, *words]
