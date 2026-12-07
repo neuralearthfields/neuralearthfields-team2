@@ -23,6 +23,7 @@ import torch.nn.functional as F
 
 from overfit.baseline import load
 from overfit.models import build
+from overfit.smooth import shift
 from overfit.train import strip
 
 
@@ -46,6 +47,7 @@ def parse():
     ap.add_argument("--true-frac", type=float, default=0.1, help="share of each batch drawn from the true 5 km labels")
     ap.add_argument("--use-val-labels", action="store_true", help="final model: also train on the held-out true labels (no honest check then)")
     ap.add_argument("--min-conf", type=float, default=0.0, help="drop grid labels the teacher is less sure of than this")
+    ap.add_argument("--jitter-km", type=float, default=0.0, help="Gaussian noise on training coordinates (km): smoother between grid points")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--no-export", action="store_true")
@@ -119,7 +121,11 @@ def main():
     for step in range(1, args.steps + 1):
         ig = torch.randint(0, len(yg), (args.batch - k,), device=dev)
         it = torch.randint(0, len(yt), (k,), device=dev)
-        loss = F.cross_entropy(fwd(torch.cat((xg[ig], xt[it]))), torch.cat((yg[ig], yt[it])))
+        xb = torch.cat((xg[ig], xt[it]))
+        if args.jitter_km > 0:
+            n = torch.randn(len(xb), 2, device=dev) * args.jitter_km
+            xb = shift(xb, n[:, 0], n[:, 1])
+        loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig], yt[it])))
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()

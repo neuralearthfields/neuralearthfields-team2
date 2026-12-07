@@ -80,7 +80,7 @@ def main():
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--val-frac", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0, help="model init and batch order")
-    ap.add_argument("--split-seed", type=int, default=0, help="which 10 % is held out: keep it fixed across runs")
+    ap.add_argument("--split-seed", type=int, default=0, help="which 10 %% is held out: keep it fixed across runs")
     args = ap.parse_args()
     args.sets = args.sets or [f"L{args.level}"]
     args.pools = args.pools if args.pools is not None else list(range(3 * len(args.sets)))
