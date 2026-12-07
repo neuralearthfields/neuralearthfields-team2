@@ -57,11 +57,18 @@ def main():
     ap.add_argument("--lat-min", type=float, default=-60.0)
     ap.add_argument("--lat-max", type=float, default=83.0)
     ap.add_argument("--limit-chunks", type=int, default=0)
+    ap.add_argument("--force", action="store_true", help="redo a part that exists or that another job claimed")
     args = ap.parse_args()
     data = Path(os.environ.get("DATA_DIR", "data"))
     out = Path(os.environ.get("OUT_DIR", "outputs"))
     out.mkdir(parents=True, exist_ok=True)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dst = data / "aef" / f"rand_{args.tag}_part{args.part}of{args.parts}.npz"
+    claim = dst.with_suffix(".claim")
+    if not args.force and (dst.exists() or claim.exists()):  # several jobs share the parts
+        print(f"{dst.name}: done or claimed by another job, skipping", flush=True)
+        return
+    claim.write_text(os.environ.get("RUN_ID", "?"))
 
     teachers = [from_checkpoint(t, dev) for t in args.teacher]
     sets = [a.get("sets") or [f"L{a['level']}"] for _, a in teachers]
@@ -114,8 +121,10 @@ def main():
     cat = lambda xs, t: np.concatenate(xs) if xs else np.zeros(0, t)
     lon, lat, label, conf = cat(lon_all, np.float32), cat(lat_all, np.float32), cat(label_all, np.uint8), cat(conf_all, np.uint8)
     order = np.random.default_rng([args.seed, args.part, 7]).permutation(len(label))  # mix the bands
-    dst = data / "aef" / f"rand_{args.tag}_part{args.part}of{args.parts}.npz"
-    np.savez(dst, lon=lon[order], lat=lat[order], label=label[order], conf=conf[order])
+    tmp = dst.with_suffix(".tmp.npz")
+    np.savez(tmp, lon=lon[order], lat=lat[order], label=label[order], conf=conf[order])
+    tmp.rename(dst)
+    claim.unlink(missing_ok=True)
     metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args), "labelled_points": int(len(label)),
                "class_counts": np.bincount(label, minlength=11).tolist(), "mean_conf": float(conf.mean() / 255) if len(conf) else None,
                "seconds": round(time.time() - t0, 1), "file": str(dst)}
