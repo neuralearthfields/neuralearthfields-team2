@@ -89,6 +89,16 @@ Input longitude and latitude; output a score for each of 11 land-cover classes. 
 
 The organizer's best entry (S = 16.27) is the score to beat for the Overfitter, if the rules stay as they are.
 
+**Other teams, leaderboard 7 Dec 19:05 CET** (`nef/leaderboards.json`; its `submitted` times are UTC, one hour behind CET). Best entry per team:
+
+| Team | Best Overfitter entry | Best Interpolator entry |
+| --- | --- | --- |
+| T2 (us) | `t2-m03-2bd2c2e`: S = 5.312, E = 0 (rank 1) | same file: 0.6425 (rank 4) |
+| T4 | `smol-nn`: S = 7.433, E = 0, interp. 0.680 | `hello-there`: 0.718 (5.8 MB, E = 1.47 M) |
+| T5 | — (E = 1.46 M) | `sh40-siren-v1`: **0.727** (5.9 MB; name suggests spherical harmonics L = 40 + SIREN) |
+| T3 | — | `starter_spherical_harmonics_exp1`: 0.665 |
+| T1, T6 | starter baseline only | 0.640 |
+
 ## Open questions for the organizers
 
 Most important first. Get answers in writing (Slack) and write each one here with the date. Answered so far: tables (no, rule 1), external data (only the listed remote-sensing products, rule 2), cutoff (09:00, 8 Dec).
