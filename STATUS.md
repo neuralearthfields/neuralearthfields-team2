@@ -35,6 +35,7 @@ Shared code lives in `nef/` (Andrea owns it; both may change it, AGENTS.md secti
 
 | Award | Run ID | Score | Size (P) | ONNX SHA-256 | Submitted? |
 | --- | --- | --- | --- | --- | --- |
+| Most Efficient Overfitter | 1207-1815-af-int8-T20-s0 (int8 of hash grid T20, commit fa75c42) | S = 7.897 (E = 0, official evaluator, local) | 7.90 MB | `3af13ceecc0f8854e7aa9a6903393bda9a49c8c17ac37d2d8f52844d92d56177` | No (candidate) |
 | Most Efficient Overfitter | 1207-1757-af-hg-T20-f8192-s0 (hash grid, commit 514135c) | S = 53.372 (E = 0), leaderboard; interpolator 63.50% | 53.37 MB | `17658b737f6b29da6eaa4b92bb254993e49f9e3e0570f1ee7222fdea330b51e6` | **Yes**, `t2-hashgrid-T20-514135c`, 18:12 (exit ticket done) |
 | Overparameterized Interpolator | — | — | — | — | No |
 
