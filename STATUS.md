@@ -9,7 +9,7 @@ Keep this page to one screen. Detail lives in the linked documents.
 | Topic | Current state |
 | --- | --- |
 | Teammate and coordinator | Team T2: Andrea Federici + Ananda Krishnan. Coordinator: **Andrea** (owns merges of shared code and the final pick of the submission candidate; Andrea, 7 Dec) |
-| How we work | One shared repo, `main` only; agents on each PC coordinate through files; one lane per person; 4 GPUs each (Andrea, 7 Dec; Ananda to confirm). Andrea's agents may also take the GPU Ananda leaves free (a 5th, for interpolator tests) and give it back when she needs it (Andrea, 7 Dec 20:20) |
+| How we work | One shared repo, `main` only; agents on each PC coordinate through files; one lane per person; 4 GPUs each (Andrea, 7 Dec; Ananda to confirm). Andrea's 4 are split 2 Overfitter + 2 interpolator tests; Ananda's GPUs are not used by Andrea's agents for now (Andrea, 7 Dec 20:30) |
 | Award(s) we aim for | Open. See [strategy](docs/strategy.md). Since 1 December the evaluator scores P as file size in MB |
 | Lookup tables | **Not allowed**: rule 1 bans lookup tables, decision trees and similar explicit representations; the model must be implicit neural (slides 7 Dec, confirmed by Andrea). Table-based ideas are parked. **Learned hash / feature grids are allowed** (organizers to Andrea, 7 Dec evening): learned weights, not stored labels |
 | External data | Allowed: Sentinel-2, MODIS reflectance, NDVI, AlphaEarth, Tessera. Banned: any land-cover or label product (rule 2, slides 7 Dec) |
