@@ -96,6 +96,7 @@ def main():
 
     lon_all, lat_all, label_all, conf_all, top_all, t0 = [], [], [], [], [], time.time()
     for k, b in enumerate(mine):
+        tb = time.time()
         rng = np.random.default_rng([args.seed, int(b)])
         lat = np.degrees(np.arcsin(rng.uniform(edges[b + 1], edges[b], args.per_band)))
         lon = rng.uniform(-180.0, 180.0, args.per_band)
@@ -104,6 +105,7 @@ def main():
         fv = {key: sat_sample.features(lon, lat, r, args.workers, log=lambda *x, **y: None, passes=1) for key, r in roots.items()}
         valid = np.all([v for _, v in fv.values()], axis=0)
         idx = np.nonzero(valid)[0]
+        tf = time.time()
         if len(idx):
             with torch.inference_mode():
                 ft = {key: torch.from_numpy(f[idx]).to(dev) for key, (f, _) in fv.items()}
@@ -120,7 +122,8 @@ def main():
             conf_all.append((conf * 255).round().cpu().numpy().astype(np.uint8))
             top_all.append(top.cpu().numpy().astype(np.uint8))
         n = sum(len(x) for x in label_all)
-        print(f"band {k + 1}/{len(mine)}: {len(idx):,} of {len(lon):,} near-land points have data; total {n:,}; {time.time() - t0:.0f} s", flush=True)
+        print(f"band {k + 1}/{len(mine)}: {len(idx):,} of {len(lon):,} near-land points have data; total {n:,}; {time.time() - t0:.0f} s "
+              f"(features {tf - tb:.0f} s, teacher {time.time() - tf:.0f} s)", flush=True)
 
     cat = lambda xs, t: np.concatenate(xs) if xs else np.zeros(0, t)
     lon, lat, label, conf = cat(lon_all, np.float32), cat(lat_all, np.float32), cat(label_all, np.uint8), cat(conf_all, np.uint8)
