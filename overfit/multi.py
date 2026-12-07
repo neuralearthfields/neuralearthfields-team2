@@ -1,8 +1,12 @@
-"""Run several overfit.train configs at once on one GPU (packing small runs).
+"""Run a queue of overfit configs on one GPU, a few at a time (packing small runs).
 
-Run: python -m overfit.multi "name1: --log2t 18 --feats 4" "name2: --log2t 19"
-A spec "name: @quant --init ..." runs overfit.quant instead of overfit.train.
-Each run writes to $OUT_DIR/<name>/; $OUT_DIR/metrics.json collects their summaries.
+Run: python -m overfit.multi [--slots 3] "name1: --log2t 18 --feats 4" "name2: --log2t 19" ...
+- At most --slots configs run at once; the next starts as soon as one ends, so the GPU stays busy.
+- A spec "name: @quant --init ..." runs overfit.quant instead of overfit.train.
+- A spec "name: <train args> | <quant args>" trains, then quantizes that model (--init is added):
+  e.g. "T19: --log2t 19 --compile | @quant --qat-steps 30000 --lr 3e-5 --lr-enc 1e-4".
+Each config writes to $OUT_DIR/<name>/ (a quant stage to $OUT_DIR/<name>/q1/);
+$OUT_DIR/metrics.json collects their summaries.
 """
 
 import json
@@ -10,37 +14,55 @@ import os
 import shlex
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+KEYS = ("stored_values", "errors_ptq", "errors_5km", "acc_test_2655", "zip_mb", "score_S", "train_seconds", "qat_seconds")
 
-def main():
-    out = Path(os.environ.get("OUT_DIR", "outputs"))
-    procs = []
-    for spec in sys.argv[1:]:
-        name, _, args = spec.partition(":")
-        sub = out / name.strip()
-        sub.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, OUT_DIR=str(sub))
-        log = open(sub / "train.log", "w")
-        words = shlex.split(args)
+
+def summary_of(d):
+    m = d / "metrics.json"
+    if not m.exists():
+        return None
+    j = json.loads(m.read_text())
+    s = {k: j.get(k) for k in KEYS if j.get(k) is not None}
+    s["last_step"] = j["log"][-1]["step"] if j.get("log") else None
+    return s
+
+
+def run_spec(out, name, args):
+    sub = out / name
+    result = {}
+    for i, stage in enumerate(s.strip() for s in args.split("|")):
+        d = sub if i == 0 else sub / f"q{i}"
+        d.mkdir(parents=True, exist_ok=True)
+        words = shlex.split(stage)
         module = "overfit.train"
         if words and words[0].startswith("@"):
             module = "overfit." + words.pop(0)[1:]
+        if i > 0 and "--init" not in words:
+            words += ["--init", str(sub)]
         cmd = [sys.executable, "-m", module, *words]
-        procs.append((name.strip(), sub, subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)))
-        print("started", name.strip(), " ".join(cmd), flush=True)
-    summary = {}
-    for name, sub, p in procs:
-        rc = p.wait()
-        m = sub / "metrics.json"
-        if m.exists():
-            d = json.loads(m.read_text())
-            summary[name] = {k: d.get(k) for k in ("stored_values", "errors_ptq", "errors_5km", "acc_test_2655", "zip_mb", "score_S", "train_seconds", "qat_seconds")}
-            summary[name]["last_step"] = d["log"][-1]["step"] if d["log"] else None
-        else:
-            summary[name] = {"exit_code": rc}
-        print(name, summary[name], flush=True)
-    (out / "metrics.json").write_text(json.dumps(summary, indent=2))
+        print("start", name, f"stage {i}", " ".join(cmd), flush=True)
+        with open(d / "train.log", "w") as log:
+            rc = subprocess.run(cmd, env=dict(os.environ, OUT_DIR=str(d)), stdout=log, stderr=subprocess.STDOUT).returncode
+        result[f"stage{i}"] = summary_of(d) or {"exit_code": rc}
+        print("done", name, f"stage {i}", result[f"stage{i}"], flush=True)
+        if rc != 0:
+            break
+    return name, result
+
+
+def main():
+    argv = sys.argv[1:]
+    slots = 3
+    if argv[:1] == ["--slots"]:
+        slots, argv = int(argv[1]), argv[2:]
+    out = Path(os.environ.get("OUT_DIR", "outputs"))
+    specs = [(n.strip(), a) for n, _, a in (s.partition(":") for s in argv)]
+    with ThreadPoolExecutor(max_workers=slots) as pool:
+        results = dict(pool.map(lambda na: run_spec(out, *na), specs))
+    (out / "metrics.json").write_text(json.dumps(results, indent=2))
 
 
 if __name__ == "__main__":
