@@ -49,6 +49,8 @@ def parse():
     ap.add_argument("--use-val-labels", action="store_true", help="final model: also train on the held-out true labels (no honest check then)")
     ap.add_argument("--min-conf", type=float, default=0.0, help="drop grid labels the teacher is less sure of than this")
     ap.add_argument("--jitter-km", type=float, default=0.0, help="Gaussian noise on training coordinates (km): smoother between grid points")
+    ap.add_argument("--focal", type=float, default=0.0, help="focal loss exponent: points the model already gets right weigh "
+                    "less, so the hashed tables serve the mixed areas (hard labels only)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--no-export", action="store_true")
@@ -151,6 +153,9 @@ def main():
             tgt[:len(ig)] /= tgt[:len(ig)].sum(1, keepdim=True)
             tgt[len(ig):].scatter_(1, yt[it][:, None], 1.0)
             loss = -(tgt * fwd(xb).log_softmax(1)).sum(1).mean()
+        elif args.focal > 0:
+            ce = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])), reduction="none")
+            loss = ((1 - torch.exp(-ce.detach())) ** args.focal * ce).mean()
         else:
             loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])))
         for o in opts:
