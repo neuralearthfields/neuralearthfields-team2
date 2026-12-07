@@ -34,11 +34,11 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 | --- | --- | --- | --- | --- |
 | **T16L14F8** | 4.53 M | 0 | **int8 QAT: 0, 3.153** (seed 1: 0, 3.154) | **Best so far** |
 | T16L16F8 + L1 1e-2 | 5.17 M | 12 | int8 QAT: 0, 3.517 | L1 −3 %; still above T16L14F8 |
-| T16L16F8 | 5.17 M | 0 | int8: 0, 3.617 (seed 1: 3.613; trained past 0: 3.616); finest 16384: 0, 3.957; 7 bit: 35 (hard QAT: 9); 6 bit: 6–8 k (clip 99.9 + hard QAT: 86, 3.000); 5 bit: 241 k | int8 works; fewer bits fail |
+| T16L16F8 | 5.17 M | 0 | int8: 0, 3.617 (seed 1: 3.613; trained past 0: 3.616); finest 16384: 0, 3.957; 7 bit: 35 (hard QAT: 9); 6 bit: 6–8 k (clip 99.9 / 99.5 + hard QAT: 86 / **1**, 3.000 / 3.125); 5 bit: 241 k | int8 works; fewer bits fail |
 | T16L13F8 + L1 1e-2 | 4.17 M | 7 | int8 QAT: 6, 2.909 | Close; needs fp32 E = 0 first |
 | T16L13F8 (base 8 / base 16) | 4.17 M | **0 / 0** (45k steps + hard batches) | int8 hard QAT: 46, 2.935 / **0, 3.233** | Base 16 compresses worse |
 | T16L14F8 + L1 1e-2 | 4.53 M | 8 | int8 QAT: 2, 3.110 | L1 costs fp32 errors at this size |
-| T16L14F8, 6 bit | 4.53 M | 0 | hard QAT: 75,772, 2.358; **with clipped scale** (99 / 99.5 / 99.9th pct): 241 / 306 / 1,628, 2.79 / 2.73 / 2.61 | Clipping cuts errors 50–300×; not 0 yet. 7 bit clip 99.9: E = 12, 2.994 MB (no gain over 8 bit 3.153 once E² counts) |
+| T16L14F8, 6 bit | 4.53 M | 0 | hard QAT: 75,772, 2.358; **with clipped scale** (99 / 99.5 / 99.9th pct): 241 / 306 / 1,628, 2.79 / 2.73 / 2.61 | Clipping cuts errors 50–300×; not 0 yet (runs cut at 6k QAT steps). 7 bit clip 99.9: E = 12, 2.994 MB. 8 bit clip 99.9: 0 but 3.439 MB: clipping at 8 bit makes the ZIP bigger |
 | T16L12F8 | 3.90 M | 15 (30k steps); **0 with 45k steps + hard batches** | int8: 2,660, 2.688 (from the 15-error model); from the E = 0 model: 338, 2.696; trained through int8 from 50 % (`--qat-from 0.5`): 4,040 at 80 %, gave up | Hard batches + longer training fix fp32; training through int8 from 50 % hurts |
 | T16L16F6 | 3.88 M | 92 | int8: 4,251, 2.703 | Too small |
 | T15L16F16 | 5.62 M | 0 | int8 PTQ: 0, 4.079; 6 bit: 456 (plain QAT) / 485 (hard QAT), 3.065 | Bigger file than F8 |
