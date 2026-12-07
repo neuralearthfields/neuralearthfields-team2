@@ -54,6 +54,8 @@ def parse():
     ap.add_argument("--qat-from", type=float, default=0.0,
                     help="from this fraction of --steps on, train through int8 fake quantization of the grid tables; 0 = off")
     ap.add_argument("--qat-bits", type=int, default=8)
+    ap.add_argument("--qat-mlp-bits", type=int, default=0,
+                    help="under --qat-from, also train the MLP weight matrices through this many bits (export with @quant --mlp-bits); 0 = off")
     ap.add_argument("--qat-clip", type=float, default=100.0, help="scale from this percentile of |w| per column during --qat-from (export with the same @quant --clip-pct)")
     ap.add_argument("--dense-res", type=int, default=0,
                     help="add one never-hashed level with this many lat cells (twice as many in lon), in raster order; 0 = off (ideas O14)")
@@ -112,7 +114,16 @@ def plain_state(model):
     out = {k: v for k, v in sd.items() if ".parametrizations." not in k}
     for i, t in enumerate(model.encoder.tables):
         out[f"encoder.tables.{i}"] = t.detach().clone()
+    for name, m in model.named_modules():
+        if isinstance(m, torch.nn.Linear) and hasattr(m, "parametrizations"):
+            out[f"{name}.weight"] = m.weight.detach().clone()
     return out
+
+
+def mlp_linears(model):
+    """The Linear layers of the output heads (not the gates)."""
+    heads = [model.head] + ([model.prior] if getattr(model, "prior", None) is not None else [])
+    return [m for h in heads for m in h if isinstance(m, torch.nn.Linear)]
 
 
 def raw_tables(model):
@@ -178,6 +189,9 @@ def main():
             for i in range(nt):
                 qm = 2 ** (args.dense_bits - 1) - 1 if extra and args.dense_bits and i == nt - 1 else qmax
                 parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qm))
+            if args.qat_mlp_bits:
+                for m in mlp_linears(model):
+                    parametrize.register_parametrization(m, "weight", FakeQuant(2 ** (args.qat_mlp_bits - 1) - 1))
             tabs = raw_tables(model)
             fwd = torch.compile(model) if args.compile else model
             best_e = None  # errors are now counted on the quantized model
@@ -232,6 +246,9 @@ def main():
         for i in range(len(model.encoder.tables)):
             if parametrize.is_parametrized(model.encoder.tables, str(i)):
                 parametrize.remove_parametrizations(model.encoder.tables, str(i), leave_parametrized=True)
+        for m in mlp_linears(model):
+            if parametrize.is_parametrized(m, "weight"):
+                parametrize.remove_parametrizations(m, "weight", leave_parametrized=True)
     model.load_state_dict(torch.load(out / "model.pt"))
     model.eval()
     e = errors(model, x, y)
