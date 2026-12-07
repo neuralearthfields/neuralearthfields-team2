@@ -1,0 +1,15 @@
+# .me: who runs the agents on this PC. Copy to `.me` and fill in. Local only (git-ignored).
+# Agents: the person below is "your human". Read this file before anything else.
+# Keys are read by scripts too (marvin.sh adds `initials` to run names): keep the `key: value` lines.
+
+name: Ananda Krishnan
+id: ananda
+initials: ak
+os: Windows (Git Bash)
+
+# Your lane: the STATUS.md "Lanes" row for this id. Your notes file: team/<id>.md.
+
+## Notes for agents on this PC
+
+- VPN: how this person starts it, and what the agent may do (never handle passwords).
+- Anything else specific to this machine (paths, tools, limits).

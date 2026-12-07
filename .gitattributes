@@ -1,0 +1,9 @@
+# Keep LF line endings on every OS (Windows Git would otherwise turn scripts into CRLF and break bash).
+* text=auto eol=lf
+*.ipynb text eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary
+*.onnx binary
+*.zip binary
+*.parquet binary

@@ -22,9 +22,15 @@ dependencies = [
 dev = [
     "ruff>=0.16",
 ]
+# Team T2: local submission checks (scripts/submit.py, scripts/score.py) run the official
+# evaluator's onnxruntime version. It has no Python 3.14 wheels, hence the marker and .python-version.
+tools = [
+    "onnxruntime==1.22.0; python_version < '3.14'",
+]
 
 [tool.uv]
 package = false
+default-groups = ["dev", "tools"]
 
 [tool.ruff]
 target-version = "py312"

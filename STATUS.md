@@ -1,0 +1,41 @@
+# Team status
+
+**Phase:** event. Team **T2** (Andrea + Ananda Krishnan). **Exit ticket: one submission on the leaderboard by ~19:00 today.** Submissions close **09:00 CET, 8 December** (slides 7 Dec). Rules and schedule: [challenge](docs/challenge.md).
+
+Keep this page to one screen. Detail lives in the linked documents.
+
+## Decisions
+
+| Topic | Current state |
+| --- | --- |
+| Teammate and coordinator | Team T2: Andrea Federici + Ananda Krishnan. Coordinator: **Andrea** (owns merges of shared code and the final pick of the submission candidate; Andrea, 7 Dec) |
+| How we work | One shared repo, `main` only; agents on each PC coordinate through files; one lane per person; 4 GPUs each (Andrea, 7 Dec; Ananda to confirm) |
+| Award(s) we aim for | Open. See [strategy](docs/strategy.md). Since 1 December the evaluator scores P as file size in MB |
+| Lookup tables | **Not allowed**: rule 1 bans lookup tables, decision trees and similar explicit representations; the model must be implicit neural (slides 7 Dec, confirmed by Andrea). Table-based ideas are parked |
+| External data | Allowed: Sentinel-2, MODIS reflectance, NDVI, AlphaEarth, Tessera. Banned: any land-cover or label product (rule 2, slides 7 Dec) |
+| Repo | This team repo, `neuralearthfields/neuralearthfields-team2` (private; both of us have write access), `main` only. Rule 3: put the commit hash in each submission. The organizers' starter is merged in (`starter.ipynb`, `pyproject.toml`) |
+| Dataset version, splits and evaluator | Known from the evaluator and starter (WorldCover 2021, 5 km grid, hidden 1 km grid); see [challenge](docs/challenge.md) |
+| ONNX interface (input/output names, coordinate order, units, class order, opset) | `coords` float32 [batch, 2] (lon, lat in degrees) → `logits` [batch, 11], WorldCover code order; confirmed from the evaluator, see [challenge](docs/challenge.md) |
+| MARVIN | Account `ag_ilr_russwurm`, partition `mlgpu_medium`, reservation `hackathon_team2` (node mlgpu004, 8 × A40, until 8 Dec 12:00). Andrea admitted and tested (run `1207-1736-af-smoke-resv-s0`, 17:37); Ananda not yet checked. See [compute](docs/compute.md) |
+| Compute other than MARVIN | Not approved; needs organizer OK and Andrea's go |
+| Submission account and uploader | **Andrea** uploads, from Hugging Face account `andrea-federici`, after both agree (Andrea, 7 Dec) |
+
+## Lanes
+
+Each person's agents work only in that person's lane and log their tasks and runs in that person's notes file. Rules: [AGENTS.md](AGENTS.md), sections 0 and 5.
+
+| Person (`id`) | Lane | Owns | Notes file |
+| --- | --- | --- | --- |
+| Andrea (`andrea`) | Most Efficient Overfitter + shared basics (data loading, export, scoring, upload, `scripts/`) | `overfit/` | [team/andrea.md](team/andrea.md) |
+| Ananda (`ananda`) | Overparameterized Interpolator with satellite data (ideas X2, X3) | `interp/` | [team/ananda.md](team/ananda.md) |
+
+Shared code lives in `nef/` (Andrea owns it; both may change it, AGENTS.md section 5). GPUs: 4 of the node's 8 per person (`scripts/marvin.sh` enforces it).
+
+## Best results
+
+| Award | Run ID | Score | Size (P) | ONNX SHA-256 | Submitted? |
+| --- | --- | --- | --- | --- | --- |
+| Most Efficient Overfitter | — | — | — | — | No |
+| Overparameterized Interpolator | — | — | — | — | No |
+
+The known-good fallback is the first row that passed the official evaluator. Never delete it.

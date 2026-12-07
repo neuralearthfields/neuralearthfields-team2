@@ -1,0 +1,31 @@
+# Ideas
+
+Current: 7 December 2026. Only ideas allowed by the rules. Nothing has been run.
+
+One row per approach. States: **proposed**, **running**, **worked**, **failed**. Update the row in place when a run finishes (with run IDs), and write down *why* an idea failed.
+
+**Out of bounds** (rules 1 and 2, [challenge.md](challenge.md)): lookup tables of labels or corrections, nearest-neighbour or k-NN lookups in the graph, decision trees and similar explicit representations, and any land-cover or label product as data. Do not propose them.
+
+## Shared basics (Andrea's lane)
+
+| ID | Idea | State | Evidence / notes |
+| --- | --- | --- | --- |
+| F1 | Local scorer that matches the official evaluator (float32 cast, argmax, size in MB, 1-thread CPU time) | built, not yet checked on real data | `scripts/score.py` runs the Space's own `evaluator.py` at a pinned revision. Real check: `score.py selfcheck` must give E = 3,726,802 |
+| F4 | Export helpers: int8 weights with `DequantizeLinear`, stripped metadata, deflated ZIP, ONNX-vs-PyTorch parity check | proposed | Check ORT 1.22 CPU supports each op we use |
+
+## Most Efficient Overfitter (Andrea's lane): smallest file with E = 0
+
+| ID | Idea | State | Evidence / notes |
+| --- | --- | --- | --- |
+| O4 | Multi-resolution feature grid (hash or dense) + tiny MLP, trained to E = 0, then quantized | proposed | Main route if the organizers accept learned grids as neural (open question 1). Fine-tune after quantizing so it adds no errors |
+| O7 | Grid-free network: Fourier or spherical-harmonic features, or SIREN, + MLP, trained to E = 0 | proposed | The safe route if learned grids are refused. Compare file size at E = 0 with O4 |
+
+## Overparameterized Interpolator (Ananda's lane): best accuracy on 1 km points
+
+| ID | Idea | State | Evidence / notes |
+| --- | --- | --- | --- |
+| I3 | Large coordinate network (no size penalty): multi-resolution encoding + wide MLP, trained on all 5 km labels | proposed | Baseline. Organizers' best neural field: 0.665 |
+| X2 | Embedding teacher: classifier from AlphaEarth / Tessera embeddings (or Sentinel-2, NDVI) to class, trained on the 5 km labels; its predictions on dense extra points train the coordinate network | proposed | Allowed by rule 2. Check data access and download size first. Validate with I6 |
+| X3 | Embeddings as extra targets or pretraining: the coordinate network also predicts the embedding at each point | proposed | Allowed by rule 2. Cheaper than X2 if dense pseudo-labels are too slow |
+| I5 | Ensemble of several coordinate networks in one ONNX | proposed | Only if time allows; watch the 600 s CPU limit |
+| I6 | Offline validation: hold out 5 km points, train on the rest, score them; also the 2,655-point test file | proposed | Ranks Interpolator ideas. Held-out 5 km points are farther from training points than the real 1 km test, so compare ideas with it, do not read it as the expected score |

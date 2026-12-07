@@ -1,0 +1,74 @@
+# Compute
+
+Current: `scripts/marvin.sh` tested on macOS and Linux on 7 December 2026 (runs `1207-1734-af-portable2-s0`, `1207-1735-ak-linux2-s0`); Windows (Git Bash) written for but not yet tested. Andrea's user is admitted to `hackathon_team2` (17:33). Only MARVIN is approved.
+
+Agents run on each teammate's own PC and reach MARVIN over SSH, each with their own MARVIN user. Never run agent software on a cluster.
+
+## Running jobs on MARVIN (agents)
+
+Agents do all cluster work through [scripts/marvin.sh](../scripts/marvin.sh). The humans never need to open a terminal, JupyterLab or VS Code. The only manual step is the VPN. The script runs on macOS, Linux and Windows (Git Bash or WSL); tested on macOS and Linux.
+
+| Step | Command |
+| --- | --- |
+| Check access | `scripts/marvin.sh check`. If MARVIN is unreachable, the VPN is down: follow the VPN note in `.me`, or ask your human to start it, then rerun `check` until it passes |
+| Team reservation | `scripts/marvin.sh reservations` lists the reservations that admit us; `scripts/marvin.sh use-reservation auto` saves the only one as the default for every `submit` (or `use-reservation <name>`; `none` for the normal queue). Ours: `hackathon_team2`. Run it once your user is admitted, and again if submits wait for no reason |
+| GPU share | With a reservation set, `submit` refuses to go past **4 GPUs** queued or running for your user in it (`MARVIN_GPU_CAP`, default 4; `0` turns it off). `scripts/marvin.sh team` lists both teammates' jobs in the reservation and your GPU count |
+| Submit | `scripts/marvin.sh submit -n <idea-variant> [-g GPUS] [-c CPUS] [-m MEM_GB] [-t HH:MM:SS] [-p PARTITION] [-r RESERVATION] -- python <script> [args]` |
+| Wait until done | `scripts/marvin.sh wait <RUN_ID>`. Run it in the background (Bash `run_in_background`) so you are notified when the job ends; it then prints the state and the log tail |
+| Look while running | `scripts/marvin.sh status [RUN_ID]`, `scripts/marvin.sh logs <RUN_ID> [LINES]` |
+| Get results | `scripts/marvin.sh fetch <RUN_ID>` copies `out/` and the log to `runs/<RUN_ID>/` (files over 50 MB skipped unless `--all`) |
+| Stop | `scripts/marvin.sh cancel <RUN_ID>` |
+| Upload data | `scripts/marvin.sh push <local-file> [subdir]` puts it under `~/nef/data/` on MARVIN |
+| Login-node command | `scripts/marvin.sh exec '<command>'` (file checks, `uv` installs, downloads; no training) |
+
+How a run works:
+- `submit` copies this workspace's code (minus Git-ignored files) to `~/nef/runs/<RUN_ID>/code/` on MARVIN. Each run keeps its own frozen copy, so editing code never changes a running job, and several agents can launch in parallel.
+- The job activates `~/.venvs/neuralearthfields` (the starter's environment: Python 3.14.10, PyTorch 2.14.0+cu130), changes into the code copy and runs the command. It sees `RUN_ID`, `OUT_DIR` (write all results here, at least `metrics.json`) and `DATA_DIR` (`~/nef/data`, shared by all runs).
+- RUN_ID is `MMDD-HHMM-<name>`. The local record `runs/<RUN_ID>/launch.json` holds the job ID, resources, command and Git commit. Still add the run to your human's notes file, `team/<id>.md`, yourself.
+- Defaults: partition `mlgpu_medium`, account `ag_ilr_russwurm`, 1 GPU, 8 CPUs, 60 GB, 2 hours, and the saved reservation (if any).
+- Each teammate's runs, data and environment live in that person's own MARVIN home. Never read or change the other person's.
+- Need extra Python packages? Install them on the login node with `scripts/marvin.sh exec` and `uv pip install --python ~/.venvs/neuralearthfields/bin/python <pkg>`, then record the change here. The NEF-MARVIN app re-syncs that environment to the starter's lock file when it starts a session, which can remove extra packages.
+
+## Setting up a teammate's PC
+
+Done once per PC, by the person, with their agent's help. Tested on Andrea's Mac; Ananda's PC not yet.
+
+1. **Tools.**
+   - **macOS / Linux:** bash, git, ssh, tar, scp are there. Install [uv](https://docs.astral.sh/uv/).
+   - **Windows:** install Git for Windows (it brings Git Bash with bash, ssh, scp, tar) and uv. Run `scripts/marvin.sh` from Git Bash, not PowerShell. Claude Code on Windows already runs its shell commands in Git Bash. WSL also works: then do every step inside WSL (clone, key, `.me`).
+   - Python: `marvin.sh` finds `python3`, `python`, `py` or falls back to `uv`.
+2. **Clone** `github.com/neuralearthfields/neuralearthfields-team2` and start agents from its root.
+3. **`.me`:** `cp .me.example .me` and fill in name, `id` (`andrea` or `ananda`), initials and the machine notes (how this PC starts the VPN). It stays on this PC (git-ignored). Agents read it first; `marvin.sh` takes the initials from it.
+4. **VPN:** the University of Bonn MarvinNET VPN, set up by the person (HRZ guide; slides 7 Dec, slide 31). Agents never handle its passwords.
+5. **SSH key** (slides 7 Dec, slide 32): `ssh-keygen -t ed25519`, upload the `.pub` key at `freeipa.hpc.uni-bonn.de` (VPN on), wait ~15 min. If the key has a passphrase, load it once with `ssh-add` so the script never prompts.
+6. **`~/.ssh/config`** entry, so `ssh marvin.hpc.uni-bonn.de` logs in with no options:
+   ```
+   Host marvin.hpc.uni-bonn.de
+     User <your MARVIN user>
+     IdentityFile ~/.ssh/id_ed25519
+     AddressFamily inet
+   ```
+   `AddressFamily inet` matters: over IPv6 the login hangs for 60 s. On Windows the file is `C:\Users\<you>\.ssh\config`; Git Bash and Windows OpenSSH both read it.
+   **Key passphrase:** agents run every command in a fresh shell, so the key must open without a prompt. macOS: the Keychain does it. Linux desktop: the session's ssh-agent (`ssh-add` once). Windows: Git Bash forgets its agent between shells, so either use Windows OpenSSH's agent (PowerShell as admin: `Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent`, then `ssh-add`) and put `MARVIN_SSH=/c/Windows/System32/OpenSSH/ssh.exe` and `MARVIN_SCP=/c/Windows/System32/OpenSSH/scp.exe` in your environment, or make a separate MARVIN-only key without a passphrase.
+7. **Check:** `scripts/marvin.sh check`, then `scripts/marvin.sh reservations`. The organizers must have added your user to `hackathon_team2`; then `scripts/marvin.sh use-reservation hackathon_team2`.
+8. **Python environment on MARVIN:** jobs activate `~/.venvs/neuralearthfields` in your own home. If it is missing, create it from the starter's `pyproject.toml` / `uv.lock` with `uv` through `scripts/marvin.sh exec` (or open one NEF-MARVIN session, which builds it). Point `MARVIN_VENV` elsewhere if needed.
+9. **Smoke test:** `scripts/marvin.sh submit -n smoke-s0 -p mlgpu_devel -t 00:05:00 -c 2 -m 8 -- python scripts/smoke_test.py`, then `wait` and `fetch`.
+
+## MARVIN (University of Bonn, the event's cluster)
+
+| Item | State |
+| --- | --- |
+| VPN | University of Bonn MarvinNET VPN (OpenVPN profile from the HRZ). Each person starts their own; machine-specific steps go in that PC's `.me`. Use a split tunnel (only MARVIN's `131.220.53.0/24`) if you can: a full tunnel can cut the laptop's internet. Agents never handle VPN passwords |
+| Login | `ssh marvin.hpc.uni-bonn.de` with the `~/.ssh/config` entry from "Setting up a teammate's PC" (your user, key, IPv4 only: IPv6 hangs for 60 s). To reach a compute node while your job runs there: `ssh -J marvin.hpc.uni-bonn.de <node-ip>` (nodes are `10.10.x.x`, GPU nodes `10.10.11.x`) |
+| Account | Each person's own MARVIN user (`*_ext` for external participants), all in Slurm account `ag_ilr_russwurm` (Marc Rußwurm's group), QoS `normal` (organizer emails and slides 7 Dec) |
+| Storage | Your home `/home/<user>` (shared `/home`, 148 TB free). Our files: `~/nef/` (`runs/`, `data/`). `/lustre` is 96% full; no personal scratch folder |
+| GPU partitions | `mlgpu_devel` (1 h), `mlgpu_short` (8 h), `mlgpu_medium` (1 day), `mlgpu_long` (7 days) on `mlgpu[001-024]` (A40); also `sgpu_*` (32 nodes). CPU: `intelsr_devel` (1 h) and longer |
+| Event allocation | One node per team, 8 × A40 48 GB, 2 × 64-core EPYC, 512 GB RAM. Every job: `--account=ag_ilr_russwurm --partition=mlgpu_medium --reservation=hackathon_team2` (slides 7 Dec, **confirmed**). `scontrol show reservation` (7 Dec 15:50): `hackathon_team2` = node `mlgpu004`, 7 Dec 12:00 to **8 Dec 12:00**, users only the organizers so far (neither of us yet). Once admitted: `scripts/marvin.sh use-reservation hackathon_team2` |
+| Software | CUDA modules 11.4–12.8; `uv` installs per user into `~/.local/bin`; the starter env above |
+| NEF-MARVIN app | Organizers' experimental app for interactive JupyterLab/VS Code sessions (version 0.2.1). With a team reservation it takes **all** 8 GPUs for 8 h, which blocks both teammates' jobs: do not use it during the event unless both agree. Its tunnel needs an SSH config entry for the compute nodes |
+
+**Packing small jobs.** These models are small. One A40 can usually train several at once. Before launching many 1-GPU jobs, check whether several processes per GPU is faster.
+
+## Other compute
+
+Only MARVIN. Any other machine needs the organizers' OK and both teammates' agreement.
