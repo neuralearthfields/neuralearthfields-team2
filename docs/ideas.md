@@ -35,10 +35,11 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 | T16L16F8 | 5.17 M | 0 | int8: 0, 3.617 (seed 1: 3.613; trained past 0: 3.616); finest 16384: 0, 3.957; 7 bit: 35; 6 bit: 6–8 k; 5 bit: 241 k | int8 works; fewer bits fail |
 | T16L13F8 + L1 1e-2 | 4.17 M | 7 | int8 QAT: 6, 2.909 | Close; needs fp32 E = 0 first (retry without L1 in 1207-2002 queue) |
 | T16L14F8 + L1 1e-2 | 4.53 M | 8 | int8 QAT: 2, 3.110 | L1 costs fp32 errors at this size |
+| T16L14F8, 6 bit | 4.53 M | 0 | hard QAT: 75,772, 2.358 | Fails |
 | T16L12F8 | 3.90 M | 15 | int8: 2,660, 2.688 | Too small at 30k steps; 45k steps with hard batches running |
 | T16L16F6 | 3.88 M | 92 | int8: 4,251, 2.703 | Too small |
 | T15L16F16 | 5.62 M | 0 | int8 PTQ: 0, 4.079; 6 bit: 456 (plain QAT) / 485 (hard QAT), 3.065 | Bigger file than F8 |
-| T15L16F16 + L1 1e-2 | 5.62 M | 1 | int8 pending | — |
+| T15L16F16 + L1 1e-2 | 5.62 M | 1 | int8 QAT: 0, 3.815 | Works, but larger than T16L14F8 |
 | T15L20F8 | 3.49 M | 17,967 | — | Fails |
 | T15L16F8 | 2.81 M | 231,046 | — | Fails |
 | T17L16F4 | 4.75 M | 0 | int8: 49 plain QAT, 19 hard QAT, 3.107; trained 45k past 0: 25 / 7, 3.080; 6 bit 145 k; 5 bit 536 k | At the int8 edge: never 0 |
@@ -47,7 +48,7 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 | T16L16F4 | 2.59 M | 274,723 | — | Fails |
 | T18L16F4 | 8.74 M | 0 | int8 QAT: 0, 5.312; 7 bit: 0, 4.651; 6 bit: 0, 4.010 | Works but larger |
 | T17L16F8 | 9.50 M | 0 | int8: 0, 6.339; 6 bit: 0, 4.788 | Works but larger |
-| T19L16F2 | 8.04 M | 0 | int8 QAT (low LR): 0, 4.142; 6/5/4 bit: 32 k / 316 k / 793 k | 2 features: no low bits |
+| T19L16F2 | 8.04 M | 0 | int8 QAT (low LR): 0, 4.142; 6/5/4 bit: 32 k / 316 k / 793 k (6 bit hard QAT: 38 k) | 2 features: no low bits |
 | T19L16F2 + L1 1e-2 / 1e-3 | 8.04 M | 9 / 1 | int8 QAT: 0, 3.875 / 0, 3.921 | L1 −6 % ZIP when the grid has slack |
 | T19L16F2 finest 16384 | 8.72 M | 0 | int8 PTQ: 0, 5.107 | Finer grid compresses worse |
 | T19L16F2, MLP 2 × 128 | 8.06 M | 0 | — | Wider MLP: no gain |
