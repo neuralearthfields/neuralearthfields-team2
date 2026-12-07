@@ -3,8 +3,10 @@
 The student is our best label-only model (interp.b1_hash: 3D hash grid + ResMLP, Gaussian coordinate jitter).
 It sees only the 5,504,940 coarse points and gets two kinds of guidance from the AlphaEarth teacher there:
   1. soft targets: the teacher's class probabilities at each 5 km point (--alpha), next to the true labels;
-  3. feature targets: an extra output predicts the AlphaEarth features at the point (--beta, MSE). Training only:
-     the exported ONNX keeps the 11 class logits and still takes nothing but (lon, lat).
+  3. feature targets: an extra output predicts the AlphaEarth features at the point (--beta, MSE);
+  3b. contrastive alignment (--gamma): another output, projected with a training-only head, must match the
+     AlphaEarth embedding of its own point against the other points in the batch (symmetric InfoNCE, as SatCLIP).
+  Training only: the exported ONNX keeps the 11 class logits and still takes nothing but (lon, lat).
 No point of the 1 km grid is used. Selection on val5 (the teacher's held-out 10 %, true labels never trained on);
 the 2,655 test points are off the 5 km grid, so they measure interpolation.
 
@@ -36,7 +38,8 @@ class Student(nn.Module):
     def __init__(self, a):
         super().__init__()
         self.enc = HashGrid3D(a.levels, a.log2t, a.feats, a.coarsest_km, a.finest_km)
-        self.net = ResMLP(self.enc.out_dim, a.width, a.depth, K + (N_FEAT if a.beta > 0 else 0))
+        self.net = ResMLP(self.enc.out_dim, a.width, a.depth,
+                          K + (N_FEAT if a.beta > 0 else 0) + (a.con_dim if getattr(a, "gamma", 0) > 0 else 0))
 
     def forward(self, coords):
         return self.net(self.enc(lonlat_to_unit(coords)))
@@ -93,7 +96,11 @@ def main():
     ap.add_argument("--alpha", type=float, default=0.7, help="weight of the teacher's soft targets (1 - alpha: true labels)")
     ap.add_argument("--temp", type=float, default=1.0, help="softmax temperature applied to the teacher's probabilities")
     ap.add_argument("--beta", type=float, default=0.1, help="weight of the feature-prediction loss (0 = off)")
-    ap.add_argument("--feat-set", default="L5", help="sat_sample features used as feature targets")
+    ap.add_argument("--gamma", type=float, default=0.0, help="weight of the contrastive loss (0 = off)")
+    ap.add_argument("--con-dim", type=int, default=128)
+    ap.add_argument("--con-batch", type=int, default=8192, help="points per contrastive batch (the negatives)")
+    ap.add_argument("--tau", type=float, default=0.07)
+    ap.add_argument("--feat-set", default="L5", help="sat_sample features used as feature / contrastive targets")
     ap.add_argument("--levels", type=int, default=12)
     ap.add_argument("--log2t", type=int, default=20)
     ap.add_argument("--feats", type=int, default=4)
@@ -134,7 +141,7 @@ def main():
     teacher_val = float((pt[va].argmax(1) == y[va]).float().mean())
     teacher_test = float((pt_test.to(dev).float().argmax(1) == ty).float().mean())
     feat = None
-    if a.beta > 0:
+    if a.beta > 0 or a.gamma > 0:
         z = np.load(data / "aef" / f"feat_{a.feat_set}_train.npz")
         feat = (torch.from_numpy(z["feat"]).to(dev) * 8).half()
         fvalid = torch.from_numpy(z["valid"]).to(dev)
@@ -142,8 +149,14 @@ def main():
 
     model = Student(a).to(dev)
     n_par = sum(p.numel() for p in model.parameters())
-    opt = torch.optim.AdamW([{"params": model.enc.parameters(), "lr": a.lr_table, "weight_decay": 0.0},
-                             {"params": model.net.parameters(), "lr": a.lr, "weight_decay": a.weight_decay}])
+    groups = [{"params": model.enc.parameters(), "lr": a.lr_table, "weight_decay": 0.0},
+              {"params": model.net.parameters(), "lr": a.lr, "weight_decay": a.weight_decay}]
+    fproj = None
+    if a.gamma > 0:  # training-only projection of the AlphaEarth features; not part of the exported model
+        fproj = nn.Sequential(nn.LayerNorm(N_FEAT), nn.Linear(N_FEAT, 256), nn.GELU(), nn.Linear(256, a.con_dim)).to(dev)
+        groups.append({"params": fproj.parameters(), "lr": a.lr, "weight_decay": a.weight_decay})
+    opt = torch.optim.AdamW(groups)
+    c0 = K + (N_FEAT if a.beta > 0 else 0)
     warm = 500
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s + 1) / warm) * (0.05 + 0.95 * 0.5 * (1 + math.cos(s / a.steps * math.pi))))
 
@@ -163,10 +176,18 @@ def main():
         m = is_tr[i]
         loss_true = F.nll_loss(logp[m], y[i][m]) if m.any() else logp.sum() * 0
         loss = a.alpha * loss_soft + (1 - a.alpha) * loss_true
-        if feat is not None:
+        if a.beta > 0:
             fv = fvalid[i]
-            loss_feat = F.mse_loss(o[fv, K:].float(), feat[i][fv].float())
+            loss_feat = F.mse_loss(o[fv, K:K + N_FEAT].float(), feat[i][fv].float())
             loss = loss + a.beta * loss_feat
+        if a.gamma > 0:
+            j = torch.nonzero(fvalid[i])[:a.con_batch, 0]
+            s_ = F.normalize(o[j, c0:c0 + a.con_dim].float(), dim=1)
+            f_ = F.normalize(fproj(feat[i[j]].float()), dim=1)
+            lg = s_ @ f_.T / a.tau
+            tgt = torch.arange(len(j), device=dev)
+            loss_con = 0.5 * (F.cross_entropy(lg, tgt) + F.cross_entropy(lg.T, tgt))
+            loss = loss + a.gamma * loss_con
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
@@ -176,8 +197,10 @@ def main():
             r = {"step": step, "loss": round(loss.item(), 4), "val5_OA": round(scores(y[va], pv)[0], 5),
                  "val5_agree_teacher": round(float((pv == pt[va].argmax(1)).float().mean()), 5),
                  "test_OA": round(scores(ty, ptt)[0], 5), "sec": round(time.time() - t0)}
-            if feat is not None:
+            if a.beta > 0:
                 r["loss_feat"] = round(loss_feat.item(), 4)
+            if a.gamma > 0:
+                r["loss_con"] = round(loss_con.item(), 4)
             log.append(r)
             print(r, flush=True)
             if r["val5_OA"] > best:
