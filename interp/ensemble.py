@@ -95,12 +95,15 @@ def main():
     vi = perm[: int(first["val_frac"] * len(y))]
     xva, yva = x[vi], y[vi]
     del x, y
+    if len(yva) == 0:  # members trained on all points: no held-out val5, use every given run
+        print("members have no val5 (trained on all points): no greedy selection, val5 numbers are NaN", flush=True)
+        a.no_greedy = True
 
     pva, pte = [], []
     for m, g in zip(members, info):
         pva.append(probs(m, xva))
         pte.append(probs(m, tx))
-        g["val5_OA"] = round(scores(yva, pva[-1].argmax(1))[0], 5)
+        g["val5_OA"] = round(scores(yva, pva[-1].argmax(1))[0], 5) if len(yva) else float("nan")
         g["test_OA"] = round(scores(ty, pte[-1].argmax(1))[0], 5)
         g["cpu_s_est"] = round(cpu_seconds(m), 1)
         print({k: g[k] for k in ("run", "val5_OA", "test_OA", "cpu_s_est")}, flush=True)
@@ -108,7 +111,8 @@ def main():
     def mix_scores(idx):
         sva = sum(pva[i] for i in idx)
         ste = sum(pte[i] for i in idx)
-        return scores(yva, sva.argmax(1))[0], scores(ty, ste.argmax(1))[0]
+        va = scores(yva, sva.argmax(1))[0] if len(yva) else float("nan")
+        return va, scores(ty, ste.argmax(1))[0]
 
     if a.no_greedy:
         chosen = list(range(len(members)))

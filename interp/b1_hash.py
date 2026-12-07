@@ -322,12 +322,16 @@ def main():
     ap.add_argument("--min-fit", type=float, default=0.99)
     ap.add_argument("--jitter-km", type=float, default=0.0, help="training points moved by Gaussian noise of this std (km)")
     ap.add_argument("--eval-every", type=int, default=1000)
+    ap.add_argument("--stop-at", type=int, default=0,
+                    help="stop after this step (schedule still spans --steps) and export it: the final all-points "
+                         "retrain of an early-stopped run (--val-frac 0 --stop-at <its best step>)")
     ap.add_argument("--patience", type=int, default=0,
                     help="early stopping: stop after this many evaluations without a new best val5 OA (0 = off)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     a = ap.parse_args()
+    assert a.val_frac > 0 or a.stop_at > 0, "--val-frac 0 (train on all points) needs --stop-at"
 
     data = Path(os.environ.get("DATA_DIR", "data"))
     out = Path(os.environ.get("OUT_DIR", "outputs"))
@@ -390,7 +394,7 @@ def main():
         sched.step()
         if step % a.eval_every == 0 or step == a.steps:
             tr_oa, _ = scores(ytr, predict(model, xtr, etr))
-            va_oa, va_ba = scores(yva, predict(model, xva, eva))
+            va_oa, va_ba = scores(yva, predict(model, xva, eva)) if len(yva) else (float("nan"), float("nan"))
             te_oa, te_ba = scores(ty, predict(model, tx))  # test: frozen encoder run live (as in the ONNX)
             row = dict(step=step, loss=round(loss.item(), 5), train5_OA=round(tr_oa, 5), val5_OA=round(va_oa, 5),
                        val5_BA=round(va_ba, 5), test_OA=round(te_oa, 5), test_BA=round(te_ba, 5), sec=round(time.time() - t0))
@@ -410,8 +414,18 @@ def main():
             if a.patience and since_best >= a.patience:
                 print(f"early stop at step {step}: no new best val5 OA for {a.patience} evaluations", flush=True)
                 break
+        if a.stop_at and step >= a.stop_at:
+            if not log or log[-1]["step"] != step:
+                te_oa, te_ba = scores(ty, predict(model, tx))
+                log.append(dict(step=step, loss=round(loss.item(), 5), test_OA=round(te_oa, 5), test_BA=round(te_ba, 5),
+                                sec=round(time.time() - t0)))
+            print(f"stop at step {step} (--stop-at)", flush=True)
+            break
     torch.save(model.state_dict(), out / "last.pt")
     info["last"] = log[-1]
+    if a.stop_at:  # the fixed stop step is the exported model
+        torch.save(model.state_dict(), out / "best.pt")
+        info["best"] = log[-1]
 
     pick = "best" if (out / "best.pt").exists() else "best_any"
     model.load_state_dict(torch.load(out / f"{pick}.pt"))
