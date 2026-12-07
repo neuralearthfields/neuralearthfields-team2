@@ -72,6 +72,8 @@ Done once per PC, by the person, with their agent's help. Tested on Andrea's Mac
 
 **CPU-only jobs** (downloads, preprocessing): `-g 0`. In the reservation they wait when all 8 GPUs are busy, because each GPU job books 60 GB by default and the node has 500 GB. Use the normal queue instead: `-g 0 -p intelsr_devel -r ""` (1 h limit, 96 cores per node, started within a minute on 7 Dec; compute nodes have internet).
 
+**Memory is the limit with 8 GPU jobs** (confirmed 8 Dec 00:10: a 100 GB job waited with reason `Resources` while a GPU was free; the node has 500 GB, about 488 GB usable). Book what the job uses, not more: `sstat -j <job>.batch --format=MaxRSS` on a running job shows it. `interp_andrea.sat_student` holds about 9 bytes per labelled point in RAM (measured: 26 GB for two label sets, 47 GB for four with `--gpu-points`), so `-m 40` to `-m 60` is enough.
+
 **Packing small jobs.** These models are small. One A40 can usually train several at once. Before launching many 1-GPU jobs, check whether several processes per GPU is faster.
 
 ## Other compute
