@@ -32,6 +32,8 @@ def parse():
     ap.add_argument("--tag", required=True, nargs="+", help="label set(s) from interp_andrea.sat_label --tag (files rand_<tag>_part*.npz)")
     ap.add_argument("--soft", action="store_true", help="train on the teacher's top-2 probabilities, not only its best class")
     ap.add_argument("--thin", type=int, default=1, help="use every k-th labelled point (density test)")
+    ap.add_argument("--keep", type=float, default=1.0, help="use this share of each label file (they are in random order): "
+                    "to fit several sets and a big model on one GPU")
     ap.add_argument("--encoder", default="hashgrid")
     ap.add_argument("--width", type=int, default=64)
     ap.add_argument("--depth", type=int, default=2)
@@ -95,7 +97,8 @@ def main():
     xs, ys, ts = [], [], []
     for q in parts:
         z = np.load(q)
-        ok = slice(None, None, step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
+        ok = np.arange(0, len(z["label"]), step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
+        ok = ok[:int(len(ok) * args.keep)]
         xs.append(np.column_stack((z["lon"][ok], z["lat"][ok])))
         ys.append(z["label"][ok])
         if args.soft and "top" in z.files:
