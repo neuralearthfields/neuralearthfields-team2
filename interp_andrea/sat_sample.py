@@ -64,14 +64,33 @@ def _pooled(a):
     return torch.cat(out).numpy(), ok[0].numpy() > 0
 
 
+def _at(a, row, col):
+    """Same values as _pooled(a) read at (row, col), but computed only there: fast when a file holds few points.
+    a int8 [64, h, w]. Returns (float32 [n, DIM], ok bool [n])."""
+    h, w = a.shape[1:]
+    out, ok = [], None
+    for k in POOLS:
+        d = np.arange(-(k // 2), k // 2 + 1)
+        rr = (row[:, None, None] + d[None, :, None]).repeat(k, 2).reshape(len(row), -1)
+        cc = (col[:, None, None] + d[None, None, :]).repeat(k, 1).reshape(len(row), -1)
+        inside = (rr >= 0) & (rr < h) & (cc >= 0) & (cc < w)
+        q = a[:, rr.clip(0, h - 1), cc.clip(0, w - 1)].astype(np.float32)  # [64, n, k * k]
+        good = (q[0] != -128) & inside
+        x = (q / 127.5) ** 2 * np.sign(q) * good[None]
+        out.append((x.sum(2) / np.maximum(good.sum(1), 1e-6)[None]).T)
+        if k == 1:
+            ok = good[:, 0]
+    return np.concatenate(out, axis=1), ok
+
+
 def _zone(job):
-    """job = (zone, lon, lat). Returns (feat float16 [n, DIM], valid bool [n])."""
+    """job = (zone, lon, lat, part, parts): this zone's files part::parts. Returns (feat float16 [n, DIM], valid bool [n])."""
     from rasterio.warp import transform
 
-    zone, lon, lat = job
+    zone, lon, lat, part, parts = job
     n = len(lon)
     feat, valid = np.zeros((n, DIM), np.float16), np.zeros(n, bool)
-    files = _META.get(zone, [])
+    files = _META.get(zone, [])[part::parts]
     if not files or n == 0:
         return feat, valid
     e, nn = transform("EPSG:4326", files[0]["crs"], lon.tolist(), lat.tolist())
@@ -83,11 +102,11 @@ def _zone(job):
         idx = np.nonzero((col >= 0) & (col < w) & (row >= 0) & (row < h) & ~valid)[0]
         if len(idx) == 0:
             continue
-        maps, ok = _pooled(np.load(_ROOT / m["file"]))
-        good = ok[row[idx], col[idx]]
-        idx = idx[good]
-        feat[idx] = maps[:, row[idx], col[idx]].T
-        valid[idx] = True
+        a = np.load(_ROOT / m["file"])
+        for j in np.array_split(idx, max(1, len(idx) // 4000)):  # bounded memory on dense point sets
+            f, good = _at(a, row[j], col[j])
+            feat[j[good]] = f[good]
+            valid[j[good]] = True
     return feat, valid
 
 
@@ -111,8 +130,10 @@ def features(lon, lat, root, workers=32, log=print, passes=4):
             order = np.argsort(zones, kind="stable")
             names, starts = np.unique(zones[order], return_index=True)
             groups = np.split(todo[order], starts[1:])
-            jobs = [(z, lon[g], lat[g]) for z, g in zip(names, groups)]
-            for g, (f, v) in zip(groups, pool.imap(_zone, jobs)):
+            parts = 6  # split each zone's files over several workers: zones are few and uneven
+            jobs = [(z, lon[g], lat[g], k, parts) for z, g in zip(names, groups) for k in range(parts)]
+            owner = [g for g in groups for _ in range(parts)]
+            for g, (f, v) in zip(owner, pool.imap(_zone, jobs)):
                 feat[g[v]] = f[v]
                 valid[g[v]] = True
             log(f"pass shift {shift} flip {flip}: {valid.mean():.4f} of points have data", flush=True)
