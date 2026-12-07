@@ -10,7 +10,7 @@ One row per approach. States: **proposed**, **running**, **worked**, **failed**.
 
 | ID | Idea | State | Evidence / notes |
 | --- | --- | --- | --- |
-| F1 | Local scorer that matches the official evaluator (float32 cast, argmax, size in MB, 1-thread CPU time) | built, not yet checked on real data | `scripts/score.py` runs the Space's own `evaluator.py` at a pinned revision. Real check: `score.py selfcheck` must give E = 3,726,802 |
+| F1 | Local scorer that matches the official evaluator (float32 cast, argmax, size in MB, 1-thread CPU time) | worked | `scripts/score.py selfcheck` PASS on real data, 7 Dec 18:15 (E = 3,726,802, test acc 0.333). Needs `data/healpix_5km_worldcover.parquet` (link or copy of the train file) |
 | F4 | Export helpers: int8 weights with `DequantizeLinear`, stripped metadata, deflated ZIP, ONNX-vs-PyTorch parity check | proposed | Check ORT 1.22 CPU supports each op we use |
 
 ## Most Efficient Overfitter (Andrea's lane): smallest file with E = 0
