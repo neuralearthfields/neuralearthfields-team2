@@ -8,7 +8,7 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 
 | Task | Agent | Files | Done when | State |
 | --- | --- | --- | --- | --- |
-| Set up this PC: clone, VPN, MARVIN SSH key, `scripts/marvin.sh check` | Ananda | — | `check` passes from this PC | Not started. Steps: docs/compute.md, "Setting up a teammate's PC" |
+| Set up this PC: clone, VPN, MARVIN SSH key, `scripts/marvin.sh check` | Claude (Ananda's PC) | `.me`, `~/.ssh/config` (local only) | smoke test passes from this PC | In progress (7 Dec 19:20): `.me` done; `check` passes (MARVIN user `akrishna_ext`, key without prompt in Git Bash); admitted to `hackathon_team2`, saved as default; data in `~/nef/data` (train, test, `healpix_5km_worldcover.parquet` link); uv installed; `~/.venvs/neuralearthfields` (Python 3.14) building; smoke test next |
 
 ## Runs
 
