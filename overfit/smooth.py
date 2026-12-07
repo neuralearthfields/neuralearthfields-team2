@@ -59,6 +59,10 @@ def parse():
     ap.add_argument("--export-tta-km", type=float, default=0.0, help="put the averaging (this std) into the exported ONNX")
     ap.add_argument("--export-tta-n", type=int, default=16)
     ap.add_argument("--no-export", action="store_true")
+    ap.add_argument("--fold", type=int, default=None, help="prior for the X2 teacher: leave out the teacher's held-out 10 %% and, if >= 0, this fold of the rest (-1 = no fold)")
+    ap.add_argument("--folds", type=int, default=4)
+    ap.add_argument("--split-seed", type=int, default=0)
+    ap.add_argument("--val-frac", type=float, default=0.1)
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -125,6 +129,12 @@ def main():
     print(f"{params:,} stored values", flush=True)
 
     sig = torch.tensor(args.jitter_km, device=dev)
+    pool_idx = None
+    if args.fold is not None:  # same split as overfit.sat_teacher
+        perm = torch.randperm(len(y), generator=torch.Generator().manual_seed(args.split_seed)).to(dev)
+        rest = perm[int(len(y) * args.val_frac):]
+        pool_idx = rest if args.fold < 0 else rest[torch.arange(len(rest), device=dev) % args.folds != args.fold]
+        print(f'training on {len(pool_idx):,} of {len(y):,} points (fold {args.fold} of {args.folds})', flush=True)
     log, t0 = [], time.time()
     if args.steps > 0:
         opt = torch.optim.Adam(
@@ -138,6 +148,8 @@ def main():
         fwd = torch.compile(model) if args.compile else model
         for step in range(1, args.steps + 1):
             idx = torch.randint(0, len(y), (args.batch,), device=dev)
+            if pool_idx is not None:
+                idx = pool_idx[torch.randint(0, len(pool_idx), (args.batch,), device=dev)]
             xb = x[idx]
             if sig.max() > 0:
                 s = sig[torch.randint(0, len(sig), (args.batch,), device=dev)]
@@ -157,6 +169,12 @@ def main():
         torch.save(model.state_dict(), out / "model.pt")
 
     model.eval()
+    if args.fold is not None:  # log-probabilities at every 5 km point and test point, for overfit.sat_prior
+        import numpy as np
+        with torch.inference_mode():
+            for name, pts in (('prior_train.npy', x), ('prior_test.npy', tx)):
+                lp = torch.cat([model(a).log_softmax(1) for a in pts.split(2**18)])
+                np.save(out / name, lp.half().cpu().numpy())
     acc_test = accuracy(model, tx, ty)
     acc_5km = accuracy(model, x, y, 2**18)
     tta = {}
