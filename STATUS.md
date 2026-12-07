@@ -22,7 +22,7 @@ Keep this page to one screen. Detail lives in the linked documents.
 | Submission account and uploader | **Andrea** uploads, from Hugging Face account `andrea-federici`, after both agree (Andrea, 7 Dec); **Ananda also uploads**, from Ananda's own Hugging Face account (organizer-confirmed per Ananda), for Interpolator entries (Ananda, 8 Dec, with Andrea's agreement) |
 | Upload pace | **Hold candidates, upload rarely.** Keep new bests in "Best results" as candidates (checked locally with the official evaluator) and upload only the best one at a few checkpoints, not every improvement, so the leaderboard does not show our progress step by step. Final best must be uploaded and scored well before the 09:00 cutoff (aim 08:00) (Andrea, 7 Dec 19:27) |
 | Submission names | **Neutral names only**: `t2-mNN-<commit>` (NN = running number), never the method. Names are public on the leaderboard; method, run ID and commit go in the comment, which only our team sees. First upload `t2-hashgrid-T20-514135c` stays as it is (Andrea, 7 Dec 18:20) |
-| Extra data | **Elevation is downloaded in the background** (Copernicus DEM 90 m, about 105 GB, CPU jobs only) so the teacher can use it later; it must not slow the GPU runs (Andrea, 8 Dec 00:26). Organizers: any data except WorldCover ([challenge](docs/challenge.md), rule 2). Tessera is too big to fetch in time ([ideas](docs/ideas.md), X4) |
+| Extra data | **Elevation is on disk** (Copernicus DEM 90 m, 67 GB, `<workspace>/dem/glo90`; downloaded in the background 8 Dec 00:40) so the teacher can use it later; not used yet (Andrea, 8 Dec 00:26). Organizers: any data except WorldCover ([challenge](docs/challenge.md), rule 2). Tessera is too big to fetch in time ([ideas](docs/ideas.md), X4) |
 
 ## Lanes
 
