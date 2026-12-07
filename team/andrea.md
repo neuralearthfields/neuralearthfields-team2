@@ -8,6 +8,7 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 
 | Task | Agent | Files | Done when | State |
 | --- | --- | --- | --- | --- |
+| Interpolator tests from Andrea's PC on Ananda's spare GPU: I9 (train on jittered coordinates = smooth vote) and I10 (average over shifted coordinates) | Andrea's agent (interpolator session) | new file `overfit/smooth.py` only | Test accuracy per variant recorded in Runs and docs/ideas.md | Started 20:25 |
 | Ask the organizers the remaining open questions (hash grids, P definition, where the commit hash goes) | Andrea | docs/challenge.md | Answers recorded with dates | Open |
 
 ## Runs
