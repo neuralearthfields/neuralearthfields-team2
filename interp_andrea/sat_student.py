@@ -28,7 +28,8 @@ from interp_andrea.smooth import shift
 def parse():
     ap = argparse.ArgumentParser()
     ap.add_argument("--teacher", required=True, help="teacher run out dir (for its seed and held-out share)")
-    ap.add_argument("--tag", required=True, help="label set from interp_andrea.sat_label --tag (files rand_<tag>_part*.npz)")
+    ap.add_argument("--tag", required=True, nargs="+", help="label set(s) from interp_andrea.sat_label --tag (files rand_<tag>_part*.npz)")
+    ap.add_argument("--soft", action="store_true", help="train on the teacher's top-2 probabilities, not only its best class")
     ap.add_argument("--thin", type=int, default=1, help="use every k-th labelled point (density test)")
     ap.add_argument("--encoder", default="hashgrid")
     ap.add_argument("--width", type=int, default=64)
@@ -81,21 +82,26 @@ def main():
         tr = perm
 
     # Teacher labels on random points (interp_andrea.sat_label). Every 1024th point is never trained on.
-    parts = sorted((data / "aef").glob(f"rand_{args.tag}_part*.npz"))
-    assert parts, f"no label files rand_{args.tag}_part*.npz"
+    parts = sorted(q for tag in args.tag for q in (data / "aef").glob(f"rand_{tag}_part*.npz"))
+    assert parts, f"no label files for {args.tag}"
     step_ = max(1, args.thin)
-    xs, ys = [], []
+    xs, ys, ts = [], [], []
     for q in parts:
         z = np.load(q)
         ok = slice(None, None, step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
         xs.append(np.column_stack((z["lon"][ok], z["lat"][ok])))
         ys.append(z["label"][ok])
+        if args.soft:
+            ts.append(z["top"][ok][:, 1:])  # second class, p1, p2
     n_g = sum(len(y) for y in ys)
     xg, yg = torch.empty((n_g, 2), device=dev), torch.empty(n_g, dtype=torch.uint8, device=dev)  # labels stay uint8
+    tg = torch.empty((n_g, 3), dtype=torch.uint8, device=dev) if args.soft else None
     at = 0
     while xs:  # copy part by part: never two full copies in memory
         x_, y_ = xs.pop(0), ys.pop(0)
         xg[at:at + len(y_)], yg[at:at + len(y_)] = torch.from_numpy(x_).to(dev), torch.from_numpy(y_).to(dev)
+        if args.soft:
+            tg[at:at + len(y_)] = torch.from_numpy(ts.pop(0)).to(dev)
         at += len(y_)
     hold = torch.arange(0, len(yg), 1024, device=dev)
     xt, yt = x5[tr].to(dev), y5[tr].to(dev)
@@ -126,7 +132,17 @@ def main():
         if args.jitter_km > 0:
             n = torch.randn(len(xb), 2, device=dev) * args.jitter_km
             xb = shift(xb, n[:, 0], n[:, 1])
-        loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])))
+        if args.soft:
+            c1, t3 = yg[ig].long(), tg[ig]
+            p1, p2 = t3[:, 1].float() / 255, t3[:, 2].float() / 255
+            tgt = torch.zeros(args.batch, 11, device=dev)
+            tgt[:len(ig)] = ((1 - p1 - p2).clamp(min=0) / 9)[:, None]
+            tgt[:len(ig)].scatter_(1, t3[:, :1].long(), p2[:, None])
+            tgt[:len(ig)].scatter_(1, c1[:, None], p1[:, None])
+            tgt[len(ig):].scatter_(1, yt[it][:, None], 1.0)
+            loss = -(tgt * fwd(xb).log_softmax(1)).sum(1).mean()
+        else:
+            loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])))
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()

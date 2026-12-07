@@ -6,7 +6,8 @@ and AlphaEarth has data. The student (interp_andrea.sat_student) trains on them.
 
 Run: python -m interp_andrea.sat_label --teacher <run out dir> --tag r5a [--bands 200 --per-band 20000000] [--part 0 --parts 24]
 Writes $DATA_DIR/aef/rand_<tag>_part<k>of<n>.npz: lon, lat (float32 degrees), label (uint8, class index 0-10),
-conf (uint8, top probability * 255), in random order.
+conf (uint8, top probability * 255), top (uint8 [n, 4]: best class, second class, their probabilities * 255),
+in random order.
 """
 
 import argparse
@@ -93,7 +94,7 @@ def main():
         mine = mine[:args.limit_chunks]
     print(f"{args.bands} latitude bands, this part {len(mine)}, {args.per_band:,} random candidates per band", flush=True)
 
-    lon_all, lat_all, label_all, conf_all, t0 = [], [], [], [], time.time()
+    lon_all, lat_all, label_all, conf_all, top_all, t0 = [], [], [], [], [], time.time()
     for k, b in enumerate(mine):
         rng = np.random.default_rng([args.seed, int(b)])
         lat = np.degrees(np.arcsin(rng.uniform(edges[b + 1], edges[b], args.per_band)))
@@ -110,19 +111,23 @@ def main():
                 ok = torch.ones(len(c), dtype=torch.bool, device=dev)
                 e = None if prior is None else torch.cat([prior(q).log_softmax(1) for q in c.split(2**18)])
                 p = sum(probs(m, torch.cat([ft[key] for key in s], dim=1), ok, c, e) for (m, _), s in zip(teachers, sets))
-                conf, lab = (p / len(teachers)).max(1)
+                pv, pi = (p / len(teachers)).topk(2, dim=1)
+                conf, lab = pv[:, 0], pi[:, 0]
+                top = torch.stack((pi[:, 0].float(), pi[:, 1].float(), (pv[:, 0] * 255).round(), (pv[:, 1] * 255).round()), dim=1)
             lon_all.append(lon[idx].astype(np.float32))
             lat_all.append(lat[idx].astype(np.float32))
             label_all.append(lab.cpu().numpy().astype(np.uint8))
             conf_all.append((conf * 255).round().cpu().numpy().astype(np.uint8))
+            top_all.append(top.cpu().numpy().astype(np.uint8))
         n = sum(len(x) for x in label_all)
         print(f"band {k + 1}/{len(mine)}: {len(idx):,} of {len(lon):,} near-land points have data; total {n:,}; {time.time() - t0:.0f} s", flush=True)
 
     cat = lambda xs, t: np.concatenate(xs) if xs else np.zeros(0, t)
     lon, lat, label, conf = cat(lon_all, np.float32), cat(lat_all, np.float32), cat(label_all, np.uint8), cat(conf_all, np.uint8)
+    top = np.concatenate(top_all) if top_all else np.zeros((0, 4), np.uint8)
     order = np.random.default_rng([args.seed, args.part, 7]).permutation(len(label))  # mix the bands
     tmp = dst.with_suffix(".tmp.npz")
-    np.savez(tmp, lon=lon[order], lat=lat[order], label=label[order], conf=conf[order])
+    np.savez(tmp, lon=lon[order], lat=lat[order], label=label[order], conf=conf[order], top=top[order])
     tmp.rename(dst)
     claim.unlink(missing_ok=True)
     metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args), "labelled_points": int(len(label)),
