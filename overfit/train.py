@@ -52,6 +52,7 @@ def parse():
     ap.add_argument("--qat-from", type=float, default=0.0,
                     help="from this fraction of --steps on, train through int8 fake quantization of the grid tables; 0 = off")
     ap.add_argument("--qat-bits", type=int, default=8)
+    ap.add_argument("--qat-clip", type=float, default=100.0, help="scale from this percentile of |w| per column during --qat-from (export with the same @quant --clip-pct)")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -138,7 +139,9 @@ def main():
     for step in range(1, args.steps + 1):
         if args.qat_from and step == int(args.qat_from * args.steps):
             from torch.nn.utils import parametrize
+            from overfit import quant as Q
             from overfit.quant import FakeQuant
+            Q.CLIP_PCT = args.qat_clip
             qmax = 2 ** (args.qat_bits - 1) - 1
             for i in range(len(model.encoder.tables)):
                 parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmax))
