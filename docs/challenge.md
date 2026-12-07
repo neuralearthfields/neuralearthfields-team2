@@ -84,6 +84,7 @@ Input longitude and latitude; output a score for each of 11 land-cover classes. 
 | Starter MLP (wrap encoding, 4→992→496→992→11, 1.0 M params) | 4.02 MB | 1,983,927 | 0.639 | 0.640 (1 km) | Leaderboard |
 | Majority class | — | 3,726,802 | 0.323 | 0.333 (2,655 pts) | starter.ipynb |
 | 1-nearest neighbour on 5 km points (a lookup: yardstick only, not allowed as a model) | — | 0 | 1.0 | 0.690 (2,655 pts only) | starter.ipynb |
+| Vote of the 19 nearest 5 km labels (a lookup: yardstick for what labels alone can give, not allowed as a model) | — | — | — | 0.745 (2,655 pts only, ±0.9 %; 5-NN 0.725, 49-NN 0.727) | Local check, 7 Dec 19:25 (Andrea's agent) |
 | Organizer test, best | 16.27 MB | 0 | 1.0 | 0.665 (1 km) | Leaderboard, 25 Nov |
 | Organizer test | 8.35 MB | 2,454 | — | 0.651 (1 km) | Leaderboard |
 
