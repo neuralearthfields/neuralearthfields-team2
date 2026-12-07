@@ -104,6 +104,13 @@ def _zone(job):
         if len(idx) == 0:
             continue
         a = np.load(_ROOT / m["file"])
+        if len(idx) * 100 > h * w:  # many points in this file: pool the whole raster once, then read it
+            maps, ok = _pooled(a)
+            good = ok[row[idx], col[idx]]
+            idx = idx[good]
+            feat[idx] = maps[:, row[idx], col[idx]].T
+            valid[idx] = True
+            continue
         for j in np.array_split(idx, max(1, len(idx) // 4000)):  # bounded memory on dense point sets
             f, good = _at(a, row[j], col[j])
             feat[j[good]] = f[good]
