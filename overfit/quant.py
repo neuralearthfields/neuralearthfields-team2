@@ -131,6 +131,7 @@ def main():
     ap.add_argument("--prune-frac", type=float, default=0.0, help="zero the smallest |w| share of each table, fixed during QAT")
     ap.add_argument("--dense-bits", type=int, default=-1, help="bits of the extra dense level (train --dense-res); -1 = as trained, 0 = --bits")
     ap.add_argument("--mlp-half", action="store_true", help="store the MLP weights as float16 (fine-tuned through the rounding)")
+    ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
     args = ap.parse_args()
     global CLIP_PCT
     CLIP_PCT = args.clip_pct
@@ -160,9 +161,14 @@ def main():
         mask = prune_mask(model.encoder.tables[i], args.prune_frac)
         masks.append(mask)
         parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmaxes[i], mask))
-    halves = [m for m in model.head if isinstance(m, nn.Linear)] if args.mlp_half else []
+    assert not (args.mlp_half and args.mlp_bits), "--mlp-half or --mlp-bits, not both"
+    linears = [(i, m) for i, m in enumerate(model.head) if isinstance(m, nn.Linear)]
+    halves = [m for _, m in linears] if args.mlp_half else []
     for m in halves:
         parametrize.register_parametrization(m, "weight", FakeHalf())
+    mlp_qmax = 2 ** (args.mlp_bits - 1) - 1 if args.mlp_bits else 0
+    for _, m in linears if mlp_qmax else []:
+        parametrize.register_parametrization(m, "weight", FakeQuant(mlp_qmax))
     e_ptq = errors(model, x, y)
     print(f"fp32 E = {e_fp32}, int{args.bits} PTQ E = {e_ptq}", flush=True)
 
@@ -212,6 +218,11 @@ def main():
             qtables[f"encoder.tables.{i}"] = (q, s)
         for m in halves:
             parametrize.remove_parametrizations(m, "weight", leave_parametrized=True)
+        for i, m in linears if mlp_qmax else []:
+            parametrize.remove_parametrizations(m, "weight", leave_parametrized=False)
+            q, s = quantize(m.weight, mlp_qmax)
+            m.weight.copy_(q * s)
+            qtables[f"head.{i}.weight"] = (q, s)
     assert errors(model, x, y) == e
     test_acc = 1 - errors(model, tx, ty) / len(ty)
     torch.save(model.state_dict(), out / "model_q.pt")
@@ -234,7 +245,7 @@ def main():
         "run_id": os.environ.get("RUN_ID"), "init": str(init), "args": vars(args), "train_args": vars(targs),
         "zero_frac": float(sum(int((q == 0).sum()) for q, _ in qtables.values()) / sum(q.numel() for q, _ in qtables.values())),
         "errors_fp32": e_fp32, "errors_ptq": e_ptq, "errors_5km": e, "acc_test_2655": test_acc,
-        "table_zlib_kb": [round(len(zlib.compress(q.cpu().to(torch.int8).numpy().tobytes(), 9)) / 1e3, 1) for q, _ in qtables.values()],
+        "table_zlib_kb": {k.split(".")[-1] if k.startswith("encoder") else k: round(len(zlib.compress(q.cpu().to(torch.int8).numpy().tobytes(), 9)) / 1e3, 1) for k, (q, _) in qtables.items()},
         "onnx_mb": (out / "model.onnx").stat().st_size / 1e6, "zip_mb": zip_mb,
         "score_S": zip_mb + e**2, "qat_seconds": round(time.time() - t0, 1), "log": log,
     }
