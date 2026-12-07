@@ -8,9 +8,9 @@ Same 90 / 10 split as sat_teacher (--split-seed 0), so held-out numbers compare 
 Steps (data from interp_andrea.sat_fetch in $DATA_DIR/aef/<year>_L<level>/):
   python -m interp.ctx sample --level 5 --patch 9          # -> $DATA_DIR/aef/patch_L5_P9_{train,test}.npy (+ _meta.npz)
   python -m interp.ctx train  --level 5 --patch 9          # -> $OUT_DIR/teacher.pt, val_probs.npy, test_probs.npy, metrics.json
-  python -m interp.ctx label  --teacher <out> [--pixel-teacher <sat_teacher out>] --tag ctx --part k --parts n
-                                                           # -> $DATA_DIR/aef/grid_6520_<tag>_part<k>of<n>.npz
-Then the student is Andrea's, unchanged: python -m interp_andrea.sat_student --teacher <ctx out> --tag ctx ...
+  python -m interp.ctx label  ...                          # DISABLED: it labels HEALPix grid centres; the organizers ruled
+                                                           # out labels at the hidden 1 km coordinates (7 Dec 22:08, docs/challenge.md)
+Students: interp.distill (5 km points only).
 """
 
 import argparse
@@ -340,6 +340,7 @@ def cmd_train(a):
 # ---------------------------------------------------------------- label the 1 km grid
 
 def cmd_label(a):
+    raise SystemExit("disabled: no synthetic labels at the hidden 1 km grid (organizers, 7 Dec 22:08; docs/challenge.md)")
     import healpy as hp
 
     from interp_andrea import sat_teacher
