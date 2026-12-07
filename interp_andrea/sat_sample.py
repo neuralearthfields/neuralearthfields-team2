@@ -64,12 +64,12 @@ def _pooled(a):
     return torch.cat(out).numpy(), ok[0].numpy() > 0
 
 
-def _at(a, row, col):
+def _at(a, row, col, pools=POOLS):
     """Same values as _pooled(a) read at (row, col), but computed only there: fast when a file holds few points.
     a int8 [64, h, w]. Returns (float32 [n, DIM], ok bool [n])."""
     h, w = a.shape[1:]
     out, ok = [], None
-    for k in POOLS:
+    for k in pools:
         d = np.arange(-(k // 2), k // 2 + 1)
         rr = (row[:, None, None] + d[None, :, None]).repeat(k, 2).reshape(len(row), -1)
         cc = (col[:, None, None] + d[None, None, :]).repeat(k, 1).reshape(len(row), -1)
