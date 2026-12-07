@@ -19,6 +19,7 @@ Keep this page to one screen. Detail lives in the linked documents.
 | MARVIN | Account `ag_ilr_russwurm`, partition `mlgpu_medium`, reservation `hackathon_team2` (node mlgpu004, 8 × A40, until 8 Dec 12:00). Andrea admitted and tested (run `1207-1736-af-smoke-resv-s0`, 17:37); Ananda not yet checked. See [compute](docs/compute.md) |
 | Compute other than MARVIN | Not approved; needs organizer OK and Andrea's go |
 | Submission account and uploader | **Andrea** uploads, from Hugging Face account `andrea-federici`, after both agree (Andrea, 7 Dec) |
+| Submission names | **Neutral names only**: `t2-mNN-<commit>` (NN = running number), never the method. Names are public on the leaderboard; method, run ID and commit go in the comment, which only our team sees. First upload `t2-hashgrid-T20-514135c` stays as it is (Andrea, 7 Dec 18:20) |
 
 ## Lanes
 
