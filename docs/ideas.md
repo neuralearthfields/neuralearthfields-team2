@@ -40,7 +40,7 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 | T16L14F8 + L1 1e-2 | 4.53 M | 8 | int8 QAT: 2, 3.110 | L1 costs fp32 errors at this size |
 | T16L14F8 trained through int8 (`--qat-from 0.5`, 45k, hard batches) | 4.53 M | 0 | int8 export: 0, 3.163 (no QAT step) | Same size as the plain route (3.153); saves the QAT step |
 | T16L14F8, 6 bit | 4.53 M | 0 | hard QAT: 75,772, 2.358; **with clipped scale** (99 / 99.5 / 99.9th pct): 241 / 306 / 1,628, 2.79 / 2.73 / 2.61 | Clipping cuts errors 50–300×; not 0 yet (runs cut at 6k QAT steps). 7 bit clip 99.9: E = 12, 2.994 MB. 8 bit clip 99.9: 0 but 3.439 MB: clipping at 8 bit makes the ZIP bigger |
-| T16L12F8 | 3.90 M | 15 (30k steps); **0 with 45k steps + hard batches** | int8: 2,660, 2.688 (from the 15-error model); from the E = 0 model: 338, 2.696; trained through int8 from 50 % (`--qat-from 0.5`): 4,040 at 80 %, gave up | Hard batches + longer training fix fp32; training through int8 from 50 % hurts |
+| T16L12F8 | 3.90 M | 15 (30k steps); **0 with 45k steps + hard batches** | int8: 2,660, 2.688 (from the 15-error model); from the E = 0 model: 338, 2.696; trained through int8 from 50 % (`--qat-from 0.5`): 4,040 at 80 %, gave up; from 80 %: stopped at 75 % with 10,663 (auto-stop too early, inconclusive) | Hard batches + longer training fix fp32; training through int8 from 50 % hurts |
 | T16L16F6 | 3.88 M | 92 | int8: 4,251, 2.703 | Too small |
 | T15L16F16 | 5.62 M | 0 | int8 PTQ: 0, 4.079; 6 bit: 456 (plain QAT) / 485 (hard QAT), 3.065 | Bigger file than F8 |
 | T15L16F16 + L1 1e-2 | 5.62 M | 1 | int8 QAT: 0, 3.815 | Works, but larger than T16L14F8 |
