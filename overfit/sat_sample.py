@@ -24,9 +24,10 @@ _META = _ROOT = None
 
 def load_meta(root):
     by_zone = defaultdict(list)
-    for line in (root / "meta.jsonl").read_text().splitlines():
-        m = json.loads(line)
-        by_zone[m["zone"]].append(m)
+    for mp in sorted(root.glob("meta*.jsonl")):
+        for line in mp.read_text().splitlines():
+            m = json.loads(line)
+            by_zone[m["zone"]].append(m)
     return by_zone
 
 

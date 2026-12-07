@@ -73,6 +73,8 @@ def main():
     ap.add_argument("--workers", type=int, default=96)
     ap.add_argument("--limit", type=int, default=0, help="only the first N files (speed test)")
     ap.add_argument("--every", type=int, default=1, help="with --limit: take every k-th file")
+    ap.add_argument("--shard", type=int, default=0, help="this job takes files shard, shard + shards, ...")
+    ap.add_argument("--shards", type=int, default=1)
     args = ap.parse_args()
 
     import pyarrow.parquet as pq
@@ -87,11 +89,12 @@ def main():
     keys = sorted(h.split("source.coop/", 1)[1] for h in hrefs if f"/annual/{args.year}/" in h)
     if args.limit:
         keys = keys[::args.every][:args.limit]
+    keys = keys[args.shard::args.shards]
 
     done = {}
-    meta_path = out / "meta.jsonl"
-    if meta_path.exists():
-        for line in meta_path.read_text().splitlines():
+    meta_path = out / ("meta.jsonl" if args.shards == 1 else f"meta_{args.shard}of{args.shards}.jsonl")
+    for mp in out.glob("meta*.jsonl"):  # each shard writes its own list, so parallel jobs never share a file
+        for line in mp.read_text().splitlines():
             m = json.loads(line)
             done[m["file"]] = m
     todo = [k for k in keys if "/".join(k.split("/")[-2:])[:-5] + ".npy" not in done]
