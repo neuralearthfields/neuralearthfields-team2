@@ -74,7 +74,7 @@ def main():
     x5, y5 = load(data / "worldcover_train.parquet")
     tx, ty = (t.to(dev) for t in load(data / "worldcover_test.parquet"))
     ta = torch.load(Path(args.teacher).expanduser() / "teacher.pt", map_location="cpu")["args"]
-    perm = torch.randperm(len(y5), generator=torch.Generator().manual_seed(ta["seed"]))
+    perm = torch.randperm(len(y5), generator=torch.Generator().manual_seed(ta.get("split_seed", ta["seed"])))
     n_val = int(len(y5) * ta["val_frac"])
     va, tr = perm[:n_val], perm[n_val:]
     if args.use_val_labels:

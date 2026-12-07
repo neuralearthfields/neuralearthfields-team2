@@ -51,6 +51,12 @@ class Teacher(nn.Module):
 
 
 @torch.inference_mode()
+def probs(model, feat, valid, coords, chunk=2**17):
+    return torch.cat([model(feat[i:i + chunk], valid[i:i + chunk], coords[i:i + chunk]).softmax(1)
+                      for i in range(0, len(feat), chunk)])
+
+
+@torch.inference_mode()
 def predict(model, feat, valid, coords, chunk=2**17):
     return torch.cat([model(feat[i:i + chunk], valid[i:i + chunk], coords[i:i + chunk]).argmax(1)
                       for i in range(0, len(feat), chunk)])
@@ -73,7 +79,8 @@ def main():
     ap.add_argument("--label-smoothing", type=float, default=0.0)
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--val-frac", type=float, default=0.1)
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0, help="model init and batch order")
+    ap.add_argument("--split-seed", type=int, default=0, help="which 10 % is held out: keep it fixed across runs")
     args = ap.parse_args()
     args.sets = args.sets or [f"L{args.level}"]
     args.pools = args.pools if args.pools is not None else list(range(3 * len(args.sets)))
@@ -93,7 +100,7 @@ def main():
 
     f, v, x, y = get("train")
     tf, tv, tx, ty = get("test")
-    perm = torch.randperm(len(y), generator=torch.Generator().manual_seed(args.seed)).to(dev)
+    perm = torch.randperm(len(y), generator=torch.Generator().manual_seed(args.split_seed)).to(dev)
     n_val = int(len(y) * args.val_frac)
     va, tr = perm[:n_val], perm[n_val:]
     print(f"train {len(tr):,} val {len(va):,}; data coverage train {v.float().mean():.4f} test {tv.float().mean():.4f}", flush=True)
@@ -125,7 +132,10 @@ def main():
 
     model.load_state_dict(torch.load(out / "teacher.pt")["state"])
     model.eval()
-    pv = predict(model, f[va], v[va], x[va])
+    pp = probs(model, f[va], v[va], x[va])
+    np.save(out / "val_probs.npy", pp.half().cpu().numpy())  # for ensembles: same seed-0 split in every run
+    np.save(out / "test_probs.npy", probs(model, tf, tv, tx).half().cpu().numpy())
+    pv = pp.argmax(1)
     ok = pv == y[va]
     vv = v[va]
     per_class = {int(c): [int((y[va] == c).sum()), round(float(ok[y[va] == c].float().mean()), 4)] for c in y[va].unique()}
