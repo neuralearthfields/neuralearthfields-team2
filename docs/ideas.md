@@ -37,7 +37,7 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 | T16L16F8 | 5.17 M | 0 | int8: 0, 3.617 (seed 1: 3.613; trained past 0: 3.616); finest 16384: 0, 3.957; 7 bit: 35 (hard QAT: 9); 6 bit: 6–8 k; 5 bit: 241 k | int8 works; fewer bits fail |
 | T16L13F8 + L1 1e-2 | 4.17 M | 7 | int8 QAT: 6, 2.909 | Close; needs fp32 E = 0 first (retry without L1 in 1207-2002 queue) |
 | T16L14F8 + L1 1e-2 | 4.53 M | 8 | int8 QAT: 2, 3.110 | L1 costs fp32 errors at this size |
-| T16L14F8, 6 bit | 4.53 M | 0 | hard QAT: 75,772, 2.358 | Fails |
+| T16L14F8, 6 bit | 4.53 M | 0 | hard QAT: 75,772, 2.358; **with clipped scale** (99 / 99.5 / 99.9th pct): 241 / 306 / 1,628, 2.79 / 2.73 / 2.61 | Clipping cuts errors 50–300×; not 0 yet |
 | T16L12F8 | 3.90 M | 15 | int8: 2,660, 2.688 | Too small at 30k steps; 45k steps with hard batches running |
 | T16L16F6 | 3.88 M | 92 | int8: 4,251, 2.703 | Too small |
 | T15L16F16 | 5.62 M | 0 | int8 PTQ: 0, 4.079; 6 bit: 456 (plain QAT) / 485 (hard QAT), 3.065 | Bigger file than F8 |
