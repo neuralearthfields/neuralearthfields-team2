@@ -1,0 +1,212 @@
+"""Teacher-guided coordinate network trained only at the 5 km points (Ananda's lane, idea X2 without the 1 km grid).
+
+The student is our best label-only model (interp.b1_hash: 3D hash grid + ResMLP, Gaussian coordinate jitter).
+It sees only the 5,504,940 coarse points and gets two kinds of guidance from the AlphaEarth teacher there:
+  1. soft targets: the teacher's class probabilities at each 5 km point (--alpha), next to the true labels;
+  3. feature targets: an extra output predicts the AlphaEarth features at the point (--beta, MSE). Training only:
+     the exported ONNX keeps the 11 class logits and still takes nothing but (lon, lat).
+No point of the 1 km grid is used. Selection on val5 (the teacher's held-out 10 %, true labels never trained on);
+the 2,655 test points are off the 5 km grid, so they measure interpolation.
+
+Run: python -m interp.distill --teacher <sat_teacher or interp.ctx out dir> [--alpha 0.7 --beta 0.1 --jitter-km 6]
+"""
+
+import argparse
+import copy
+import json
+import math
+import os
+import time
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from interp.b1_hash import K, HashGrid3D, ResMLP, jitter, lonlat_to_unit, scores
+from overfit.baseline import load
+from overfit.train import strip
+
+N_FEAT = 192  # sat_sample features: own pixel, 3 x 3 and 9 x 9 means, 64 each
+
+
+class Student(nn.Module):
+    def __init__(self, a):
+        super().__init__()
+        self.enc = HashGrid3D(a.levels, a.log2t, a.feats, a.coarsest_km, a.finest_km)
+        self.net = ResMLP(self.enc.out_dim, a.width, a.depth, K + (N_FEAT if a.beta > 0 else 0))
+
+    def forward(self, coords):
+        return self.net(self.enc(lonlat_to_unit(coords)))
+
+
+class Logits(nn.Module):
+    """What is exported: the class logits only."""
+
+    def __init__(self, m):
+        super().__init__()
+        self.m = m
+
+    def forward(self, coords):
+        return self.m(coords)[:, :K]
+
+
+@torch.inference_mode()
+def teacher_probs(path, data, dev, key="L5", chunk=2**15):
+    """Teacher class probabilities at all 5 km and test points. Works for interp_andrea.sat_teacher (teacher.pt with
+    'pools') and interp.ctx (teacher.pt with 'patch') run dirs."""
+    ck = torch.load(Path(path).expanduser() / "teacher.pt", map_location="cpu")
+    out = []
+    if "patch" in ck["args"]:
+        from interp import ctx
+
+        model, a = ctx.from_checkpoint(path, dev)
+        k = f"{a.get('set') or 'L%d' % a['level']}_P{a['patch']}"
+        for name in ("train", "test"):
+            x, _ = load(data / f"worldcover_{name}.parquet")
+            q = torch.from_numpy(np.load(data / "aef" / f"patch_{k}_{name}.npy", mmap_mode="r")[:])
+            m = np.load(data / "aef" / f"patch_{k}_{name}_meta.npz")
+            out.append(ctx.probs(model, q, torch.from_numpy(m["off"]), x).half().cpu())
+            del q
+    else:
+        from interp_andrea import sat_teacher
+
+        model, a = sat_teacher.from_checkpoint(path, dev)
+        sets = a.get("sets") or [f"L{a['level']}"]
+        for name in ("train", "test"):
+            x, _ = load(data / f"worldcover_{name}.parquet")
+            zs = [np.load(data / "aef" / f"feat_{s}_{name}.npz") for s in sets]
+            f = torch.cat([torch.from_numpy(z["feat"]) for z in zs], 1)
+            v = torch.from_numpy(np.all([z["valid"] for z in zs], axis=0))
+            extra = None
+            assert not a.get("prior"), "prior teachers are not supported here"
+            out.append(torch.cat([sat_teacher.probs(model, f[i:i + chunk].to(dev), v[i:i + chunk].to(dev), x[i:i + chunk].to(dev), extra)
+                                  for i in range(0, len(x), chunk)]).half().cpu())
+    return out[0], out[1], ck["args"]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--teacher", required=True, help="sat_teacher or interp.ctx run out dir")
+    ap.add_argument("--alpha", type=float, default=0.7, help="weight of the teacher's soft targets (1 - alpha: true labels)")
+    ap.add_argument("--temp", type=float, default=1.0, help="softmax temperature applied to the teacher's probabilities")
+    ap.add_argument("--beta", type=float, default=0.1, help="weight of the feature-prediction loss (0 = off)")
+    ap.add_argument("--feat-set", default="L5", help="sat_sample features used as feature targets")
+    ap.add_argument("--levels", type=int, default=12)
+    ap.add_argument("--log2t", type=int, default=20)
+    ap.add_argument("--feats", type=int, default=4)
+    ap.add_argument("--coarsest-km", type=float, default=2000.0)
+    ap.add_argument("--finest-km", type=float, default=10.0)
+    ap.add_argument("--width", type=int, default=256)
+    ap.add_argument("--depth", type=int, default=3)
+    ap.add_argument("--jitter-km", type=float, default=6.0)
+    ap.add_argument("--steps", type=int, default=30000)
+    ap.add_argument("--batch", type=int, default=65536)
+    ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--lr-table", type=float, default=1e-2)
+    ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--eval-every", type=int, default=500)
+    ap.add_argument("--patience", type=int, default=8)
+    ap.add_argument("--seed", type=int, default=0)
+    a = ap.parse_args()
+    data = Path(os.environ.get("DATA_DIR", "data"))
+    out = Path(os.environ.get("OUT_DIR", "outputs"))
+    out.mkdir(parents=True, exist_ok=True)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(a.seed)
+    torch.set_float32_matmul_precision("high")
+    t0 = time.time()
+
+    x, y = (t.to(dev) for t in load(data / "worldcover_train.parquet"))
+    tx, ty = (t.to(dev) for t in load(data / "worldcover_test.parquet"))
+    pt, pt_test, ta = teacher_probs(a.teacher, data, dev)
+    pt = pt.to(dev).float()
+    if a.temp != 1.0:
+        pt = (pt.clamp(min=1e-6).log() / a.temp).softmax(1)
+    # Same held-out 10 % as the teacher: its true labels are never trained on, here or in the teacher.
+    perm = torch.randperm(len(y), generator=torch.Generator().manual_seed(ta.get("split_seed", ta.get("seed", 0)))).to(dev)
+    n_val = int(len(y) * ta["val_frac"])
+    va = perm[:n_val]
+    is_tr = torch.ones(len(y), dtype=torch.bool, device=dev)
+    is_tr[va] = False
+    teacher_val = float((pt[va].argmax(1) == y[va]).float().mean())
+    teacher_test = float((pt_test.to(dev).float().argmax(1) == ty).float().mean())
+    feat = None
+    if a.beta > 0:
+        z = np.load(data / "aef" / f"feat_{a.feat_set}_train.npz")
+        feat = (torch.from_numpy(z["feat"]).to(dev) * 8).half()
+        fvalid = torch.from_numpy(z["valid"]).to(dev)
+    print(f"points {len(y):,} (val {n_val:,}); teacher on val5 {teacher_val:.4f}, test {teacher_test:.4f}; load {time.time() - t0:.0f} s", flush=True)
+
+    model = Student(a).to(dev)
+    n_par = sum(p.numel() for p in model.parameters())
+    opt = torch.optim.AdamW([{"params": model.enc.parameters(), "lr": a.lr_table, "weight_decay": 0.0},
+                             {"params": model.net.parameters(), "lr": a.lr, "weight_decay": a.weight_decay}])
+    warm = 500
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s + 1) / warm) * (0.05 + 0.95 * 0.5 * (1 + math.cos(s / a.steps * math.pi))))
+
+    @torch.inference_mode()
+    def pred(xx, chunk=2**18):
+        model.eval()
+        p = torch.cat([model(c)[:, :K].argmax(1) for c in xx.split(chunk)])
+        model.train()
+        return p
+
+    best, since, log, t0 = -1.0, 0, [], time.time()
+    for step in range(1, a.steps + 1):
+        i = torch.randint(0, len(y), (a.batch,), device=dev)  # all 5 km points: teacher targets everywhere
+        o = model(jitter(x[i], a.jitter_km))
+        logp = o[:, :K].float().log_softmax(1)
+        loss_soft = -(pt[i] * logp).sum(1).mean()
+        m = is_tr[i]
+        loss_true = F.nll_loss(logp[m], y[i][m]) if m.any() else logp.sum() * 0
+        loss = a.alpha * loss_soft + (1 - a.alpha) * loss_true
+        if feat is not None:
+            fv = fvalid[i]
+            loss_feat = F.mse_loss(o[fv, K:].float(), feat[i][fv].float())
+            loss = loss + a.beta * loss_feat
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        sched.step()
+        if step % a.eval_every == 0 or step == a.steps:
+            pv, ptt = pred(x[va]), pred(tx)
+            r = {"step": step, "loss": round(loss.item(), 4), "val5_OA": round(scores(y[va], pv)[0], 5),
+                 "val5_agree_teacher": round(float((pv == pt[va].argmax(1)).float().mean()), 5),
+                 "test_OA": round(scores(ty, ptt)[0], 5), "sec": round(time.time() - t0)}
+            if feat is not None:
+                r["loss_feat"] = round(loss_feat.item(), 4)
+            log.append(r)
+            print(r, flush=True)
+            if r["val5_OA"] > best:
+                best, since = r["val5_OA"], 0
+                torch.save(model.state_dict(), out / "best.pt")
+            else:
+                since += 1
+                if a.patience and since >= a.patience:
+                    print(f"early stop at step {step}", flush=True)
+                    break
+
+    model.load_state_dict(torch.load(out / "best.pt"))
+    model.eval()
+    b = max(log, key=lambda r: r["val5_OA"])
+    e = int((pred(x) != y).sum())
+    cpu = Logits(copy.deepcopy(model).cpu().eval())
+    torch.onnx.export(cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
+                      dynamic_shapes=({0: torch.export.Dim("batch", min=1)},), dynamo=True).save(out / "model.onnx")
+    (out / "model.onnx.data").unlink(missing_ok=True)
+    strip(out / "model.onnx")
+    with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        z.write(out / "model.onnx", arcname="model.onnx")
+    metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(a), "parameters": n_par, "teacher_val5": teacher_val,
+               "teacher_test_2655": teacher_test, "best": b, "val5_OA": b["val5_OA"], "acc_test_2655": b["test_OA"],
+               "errors_5km_all": e, "zip_mb": (out / "submission.zip").stat().st_size / 1e6,
+               "stopped_at": log[-1]["step"], "train_seconds": round(time.time() - t0, 1), "log": log}
+    print(json.dumps({k: v for k, v in metrics.items() if k != "log"}, indent=2))
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
+
+
+if __name__ == "__main__":
+    main()
