@@ -52,6 +52,8 @@ def sample(a, crs, west, south, px, lon, lat, chunk=1500):
         colf, rowf = np.floor((np.asarray(e) - west) / px), np.floor((np.asarray(n) - south) / px)
     inside = np.isfinite(colf) & np.isfinite(rowf) & (colf >= 0) & (colf < w) & (rowf >= 0) & (rowf < h)
     idx = np.nonzero(inside)[0]
+    if len(idx) == 0:
+        return np.zeros(0, np.int64), np.zeros((0, DIM), np.float16)
     row, col = rowf[idx].astype(np.int64), colf[idx].astype(np.int64)
     keep, feats = [], []
     for j in np.array_split(np.arange(len(idx)), max(1, len(idx) // chunk)):
@@ -62,6 +64,13 @@ def sample(a, crs, west, south, px, lon, lat, chunk=1500):
 
 
 def work(key):
+    try:
+        return _work(key)
+    except Exception as e:  # noqa: BLE001 (one bad file must not stop the job)
+        return {"file": key, "error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def _work(key):
     """key: 'tge-labs/aef/v1/annual/2021/32N/<name>.tiff'. Returns a small report dict."""
     import healpy as hp
     import rasterio

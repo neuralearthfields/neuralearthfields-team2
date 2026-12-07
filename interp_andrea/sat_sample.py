@@ -71,8 +71,8 @@ def _at(a, row, col, pools=POOLS):
     out, ok = [], None
     for k in pools:
         d = np.arange(-(k // 2), k // 2 + 1)
-        rr = (row[:, None, None] + d[None, :, None]).repeat(k, 2).reshape(len(row), -1)
-        cc = (col[:, None, None] + d[None, None, :]).repeat(k, 1).reshape(len(row), -1)
+        rr = (row[:, None, None] + d[None, :, None]).repeat(k, 2).reshape(len(row), k * k)
+        cc = (col[:, None, None] + d[None, None, :]).repeat(k, 1).reshape(len(row), k * k)
         inside = (rr >= 0) & (rr < h) & (cc >= 0) & (cc < w)
         q = a[:, rr.clip(0, h - 1), cc.clip(0, w - 1)].astype(np.float32)  # [64, n, k * k]
         good = (q[0] != -128) & inside
