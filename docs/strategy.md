@@ -14,7 +14,7 @@ Every submission is scored for both awards, and each award ranks a team's best e
 `S = MB + E²`. One error costs 1 MB, two cost 4 MB, three cost 9 MB. So E must be 0 or very close, and then file size decides. The organizers' entry has E = 0 at 16.27 MB; the starter MLP (4 MB) has E ≈ 2 M.
 
 **Levers**
-- An encoding that fits sharp borders with few parameters: multi-resolution feature grids (if hash grids count as neural, open question 1), Fourier or spherical-harmonic features, SIREN-style networks.
+- An encoding that fits sharp borders with few parameters: multi-resolution feature grids (confirmed allowed, 7 Dec), Fourier or spherical-harmonic features, SIREN-style networks.
 - Train until E = 0 on all 5,504,940 points (hard-example weighting late in training).
 - Shrink the file: int8 weights with `DequantizeLinear`, prune, strip metadata, deflated ZIP. Fine-tune after quantizing so it creates no new errors.
 - Watch the time limit: 600 CPU-seconds on one thread for ~6.5 M predictions.

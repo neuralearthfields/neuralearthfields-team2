@@ -102,11 +102,11 @@ The organizer's best entry (S = 16.27) is the score to beat for the Overfitter, 
 
 ## Open questions for the organizers
 
-Most important first. Get answers in writing (Slack) and write each one here with the date. Answered so far: tables (no, rule 1), external data (only the listed remote-sensing products, rule 2), cutoff (09:00, 8 Dec).
+Most important first. Get answers in writing (Slack) and write each one here with the date. Answered so far: tables (no, rule 1), external data (only the listed remote-sensing products, rule 2), cutoff (09:00, 8 Dec), hash grids (allowed, 7 Dec).
 
 **Must ask (they change the plan)**
 
-1. **Hash grids.** Rule 1 bans lookup tables. Is a learned multi-resolution hash grid or dense feature grid (Instant-NGP style, read by interpolation) still an "implicit neural model"? (a) label tables and (b) network + mistake table are banned (rule 1, 7 Dec).
+1. **Hash grids: answered, allowed** (**confirmed**: organizers to Andrea, in person, 7 Dec evening). A learned multi-resolution hash or feature grid (Instant-NGP style, read by interpolation + MLP) is fine: its values are learned weights. What stays banned is storing labels or corrections in a table (rule 1).
 2. **Size definition.** Is P the uploaded file size in MB, with a ZIP counted at its compressed size (Space since 1 December), or stored values (slides)?
 3. **Interpolator rule.** Must the Interpolator entry also get every 5 km label right (E = 0)? Is that checked?
 4. **Submissions.** How many uploads per team per day? Does the best or the last one count?
