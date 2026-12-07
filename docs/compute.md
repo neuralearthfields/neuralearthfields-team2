@@ -1,12 +1,12 @@
 # Compute
 
-Current: `scripts/marvin.sh` tested on macOS and Linux on 7 December 2026 (runs `1207-1734-af-portable2-s0`, `1207-1735-ak-linux2-s0`); Windows (Git Bash) written for but not yet tested. Andrea's user is admitted to `hackathon_team2` (17:33). Only MARVIN is approved.
+Current: `scripts/marvin.sh` tested on macOS and Linux on 7 December 2026 (runs `1207-1734-af-portable2-s0`, `1207-1735-ak-linux2-s0`); Windows (Git Bash) tested on Ananda's PC (run `1207-2348-ak-smoke-resv-s0`). Andrea's user is admitted to `hackathon_team2` (17:33). Only MARVIN is approved.
 
 Agents run on each teammate's own PC and reach MARVIN over SSH, each with their own MARVIN user. Never run agent software on a cluster.
 
 ## Running jobs on MARVIN (agents)
 
-Agents do all cluster work through [scripts/marvin.sh](../scripts/marvin.sh). The humans never need to open a terminal, JupyterLab or VS Code. The only manual step is the VPN. The script runs on macOS, Linux and Windows (Git Bash or WSL); tested on macOS and Linux.
+Agents do all cluster work through [scripts/marvin.sh](../scripts/marvin.sh). The humans never need to open a terminal, JupyterLab or VS Code. The only manual step is the VPN. The script runs on macOS, Linux and Windows (Git Bash or WSL); tested on macOS, Linux and Windows (Git Bash).
 
 | Step | Command |
 | --- | --- |
@@ -31,7 +31,7 @@ How a run works:
 
 ## Setting up a teammate's PC
 
-Done once per PC, by the person, with their agent's help. Tested on Andrea's Mac; Ananda's PC not yet.
+Done once per PC, by the person, with their agent's help. Tested on Andrea's Mac and Ananda's Windows PC (7 Dec).
 
 1. **Tools.**
    - **macOS / Linux:** bash, git, ssh, tar, scp are there. Install [uv](https://docs.astral.sh/uv/).

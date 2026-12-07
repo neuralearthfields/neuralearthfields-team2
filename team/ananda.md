@@ -8,7 +8,6 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 
 | Task | Agent | Files | Done when | State |
 | --- | --- | --- | --- | --- |
-| Set up this PC: clone, VPN, MARVIN SSH key, `scripts/marvin.sh check` | Claude (Ananda's PC) | `.me`, `~/.ssh/config` (local only) | smoke test passes from this PC | In progress (7 Dec 19:20): `.me` done; `check` passes (MARVIN user `akrishna_ext`, key without prompt in Git Bash); admitted to `hackathon_team2`, saved as default; data in `~/nef/data` (train, test, `healpix_5km_worldcover.parquet` link); uv installed; `~/.venvs/neuralearthfields` (Python 3.14) building; smoke test next |
 
 ## Runs
 
@@ -16,3 +15,4 @@ One row per run: add it when you launch, update it when the job ends. Say which 
 
 | Run ID | Idea | Commit / config / seed | Where / job ID | E (5 km) | Size MB | Held-out acc. (set) | Artifact + SHA-256 | State and takeaway |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1207-2348-ak-smoke-resv-s0 | Setup test of `marvin.sh` from Windows (Git Bash) | f382a5e, `scripts/smoke_test.py` | `hackathon_team2`, job 29545091, mlgpu004 | — | — | — | — | Done 19:19 CET: A40, Python 3.14.10, torch 2.14.0+cu130, matmul 0.105 s. PC setup complete (MARVIN user `akrishna_ext`, env `~/.venvs/neuralearthfields` built with uv, data in `~/nef/data`). Note: this PC's clock is not CET, so run IDs carry local time (23:48 = 19:18 CET) |
