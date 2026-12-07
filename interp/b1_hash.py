@@ -34,6 +34,7 @@ from overfit.baseline import load
 from overfit.train import strip
 
 EARTH_R_KM = 6371.0
+KM_PER_DEG = EARTH_R_KM * math.pi / 180
 PRIMES = (1, 2654435761, 805459861)
 K = 11
 
@@ -42,6 +43,20 @@ def lonlat_to_unit(coords):
     r = coords * (math.pi / 180)  # plain multiply instead of deg2rad: exports cleanly
     lon, lat = r[:, 0], r[:, 1]
     return torch.stack((lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), dim=1)
+
+
+def jitter(coords, std_km):
+    """Move each (lon, lat) point by isotropic Gaussian noise of std_km km (as Andrea's overfit/smooth.py, idea I9):
+    training on these points makes the network learn a Gaussian vote of the nearby labels. Longitude wraps."""
+    if std_km <= 0:
+        return coords
+    east, north = torch.randn_like(coords).unbind(1)
+    lon, lat = coords[:, 0], coords[:, 1]
+    c = (lat * (math.pi / 180)).cos().clamp(min=0.02)
+    lon = lon + std_km * east / (KM_PER_DEG * c)
+    lon = lon - 360 * ((lon + 180) / 360).floor()
+    lat = (lat + std_km * north / KM_PER_DEG).clamp(-90, 90)
+    return torch.stack((lon, lat), 1)
 
 
 class HashGrid3D(nn.Module):
@@ -180,6 +195,7 @@ def main():
     ap.add_argument("--min-lr-ratio", type=float, default=0.01)
     ap.add_argument("--val-frac", type=float, default=0.1)
     ap.add_argument("--min-fit", type=float, default=0.99)
+    ap.add_argument("--jitter-km", type=float, default=0.0, help="training points moved by Gaussian noise of this std (km)")
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--patience", type=int, default=0,
                     help="early stopping: stop after this many evaluations without a new best val5 OA (0 = off)")
@@ -238,7 +254,9 @@ def main():
     curve.write("step,loss,train5_OA,val5_OA,val5_BA,test_OA,test_BA,sec\n")
     for step in range(1, a.steps + 1):
         idx = torch.randint(0, len(ytr), (a.batch,), device=dev)
-        loss = F.cross_entropy(model(xtr[idx], None if etr is None else etr[idx]), ytr[idx])
+        xb = jitter(xtr[idx], a.jitter_km)
+        eb = None if etr is None else (etr[idx] if a.jitter_km <= 0 else None)  # jittered points: frozen encoder live
+        loss = F.cross_entropy(model(xb, eb), ytr[idx])
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
