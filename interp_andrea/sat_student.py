@@ -9,12 +9,10 @@ Outputs in $OUT_DIR: model.pt, model.onnx, submission.zip, metrics.json.
 """
 
 import argparse
-import copy
 import json
 import math
 import os
 import time
-import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -22,9 +20,9 @@ import torch
 import torch.nn.functional as F
 
 from overfit.baseline import load
+from interp_andrea.export import export
 from overfit.models import build
 from interp_andrea.smooth import shift
-from overfit.train import strip
 
 
 def parse():
@@ -52,6 +50,7 @@ def parse():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--no-export", action="store_true")
+    ap.add_argument("--half", action="store_true", help="store the grid tables as float16 in the ONNX (half the file)")
     ap.add_argument("--zip-level", type=int, default=1)
     return ap.parse_args()
 
@@ -155,17 +154,7 @@ def main():
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     if not args.no_export:
-        cpu = copy.deepcopy(model).cpu().eval()
-        torch.onnx.export(
-            cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
-            dynamic_shapes=({0: torch.export.Dim("batch", min=1)},), dynamo=True,
-        ).save(out / "model.onnx")
-        (out / "model.onnx.data").unlink(missing_ok=True)
-        strip(out / "model.onnx")
-        with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=args.zip_level) as zf:
-            zf.write(out / "model.onnx", arcname="model.onnx")
-        metrics["onnx_mb"] = (out / "model.onnx").stat().st_size / 1e6
-        metrics["zip_mb"] = (out / "submission.zip").stat().st_size / 1e6
+        metrics.update(export(model, out, args.half, args.zip_level, xv[:200_000]))
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     print(json.dumps({k_: v for k_, v in metrics.items() if k_ != "log"}, indent=2))
 
