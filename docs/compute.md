@@ -25,6 +25,7 @@ How a run works:
 - `submit` copies this workspace's code (minus Git-ignored files) to `~/nef/runs/<RUN_ID>/code/` on MARVIN. Each run keeps its own frozen copy, so editing code never changes a running job, and several agents can launch in parallel.
 - The job activates `~/.venvs/neuralearthfields` (the starter's environment: Python 3.14.10, PyTorch 2.14.0+cu130), changes into the code copy and runs the command. It sees `RUN_ID`, `OUT_DIR` (write all results here, at least `metrics.json`) and `DATA_DIR` (`~/nef/data`, shared by all runs).
 - RUN_ID is `MMDD-HHMM-<name>`. The local record `runs/<RUN_ID>/launch.json` holds the job ID, resources, command and Git commit. Still add the run to your human's notes file, `team/<id>.md`, yourself.
+- Paths to MARVIN files in a `submit` command: write them in full (`/home/<user>/nef/...`). Your local shell expands `~` (also in `X=~/...` assignments) to your own PC's home before the command is sent (seen 7 Dec, run 1207-2032-af-qat-long-s0).
 - Defaults: partition `mlgpu_medium`, account `ag_ilr_russwurm`, 1 GPU, 8 CPUs, 60 GB, 2 hours, and the saved reservation (if any).
 - Each teammate's runs, data and environment live in that person's own MARVIN home. Never read or change the other person's.
 - Need extra Python packages? Install them on the login node with `scripts/marvin.sh exec` and `uv pip install --python ~/.venvs/neuralearthfields/bin/python <pkg>`, then record the change here. The NEF-MARVIN app re-syncs that environment to the starter's lock file when it starts a session, which can remove extra packages.
