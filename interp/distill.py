@@ -6,6 +6,8 @@ It sees only the 5,504,940 coarse points and gets two kinds of guidance from the
   3. feature targets: an extra output predicts the AlphaEarth features at the point (--beta, MSE);
   3b. contrastive alignment (--gamma): another output, projected with a training-only head, must match the
      AlphaEarth embedding of its own point against the other points in the batch (symmetric InfoNCE, as SatCLIP).
+  3c. feature targets between the 5 km points (--rand-tag, --delta): the same feature output must also match the
+     AlphaEarth features at random points from interp.rand_feat (features only: no label, no teacher output there).
   Training only: the exported ONNX keeps the 11 class logits and still takes nothing but (lon, lat).
 No point of the 1 km grid is used. Selection on val5 (the teacher's held-out 10 %). By default the student never
 sees the val5 points at all (no true label, no teacher target), so val5 measures interpolation to unseen places.
@@ -41,8 +43,8 @@ class Student(nn.Module):
     def __init__(self, a):
         super().__init__()
         self.enc = HashGrid3D(a.levels, a.log2t, a.feats, a.coarsest_km, a.finest_km)
-        self.net = ResMLP(self.enc.out_dim, a.width, a.depth,
-                          K + (N_FEAT if a.beta > 0 else 0) + (a.con_dim if getattr(a, "gamma", 0) > 0 else 0))
+        nf = getattr(a, "feat_dims", N_FEAT) if a.beta > 0 or getattr(a, "delta", 0) > 0 else 0
+        self.net = ResMLP(self.enc.out_dim, a.width, a.depth, K + nf + (a.con_dim if getattr(a, "gamma", 0) > 0 else 0))
 
     def forward(self, coords):
         return self.net(self.enc(lonlat_to_unit(coords)))
@@ -104,6 +106,10 @@ def main():
     ap.add_argument("--con-batch", type=int, default=8192, help="points per contrastive batch (the negatives)")
     ap.add_argument("--tau", type=float, default=0.07)
     ap.add_argument("--feat-set", default="L5", help="sat_sample features used as feature / contrastive targets")
+    ap.add_argument("--feat-dims", type=int, default=N_FEAT, help="feature targets = the first dims of the features (128: own pixel + 3 x 3)")
+    ap.add_argument("--rand-tag", nargs="*", default=[], help="interp.rand_feat sets: feature targets at random points between the 5 km points")
+    ap.add_argument("--delta", type=float, default=0.0, help="weight of the feature loss at the random points")
+    ap.add_argument("--rand-batch", type=int, default=65536)
     ap.add_argument("--levels", type=int, default=12)
     ap.add_argument("--log2t", type=int, default=20)
     ap.add_argument("--feats", type=int, default=4)
@@ -151,6 +157,18 @@ def main():
         z = np.load(data / "aef" / f"feat_{a.feat_set}_train.npz")
         feat = (torch.from_numpy(z["feat"]).to(dev) * 8).half()
         fvalid = torch.from_numpy(z["valid"]).to(dev)
+    RX = RF = None
+    if a.delta > 0:  # features at random points, part by part straight to the GPU (little host memory)
+        rx, rf = [], []
+        for tag in a.rand_tag:
+            for f in sorted((data / "aef").glob(f"randfeat_{tag}_part*.npz")):
+                z = np.load(f)
+                rx.append(torch.from_numpy(np.column_stack((z["lon"], z["lat"]))).to(dev))
+                rf.append((torch.from_numpy(z["feat"][:, :a.feat_dims]).to(dev) * 8).half())
+        assert rx, f"no randfeat files for {a.rand_tag}"
+        RX, RF = torch.cat(rx), torch.cat(rf)
+        del rx, rf
+        print(f"random feature points {len(RX):,} ({RF.shape[1]} dims)", flush=True)
     print(f"points {len(y):,} (val {n_val:,}); teacher on val5 {teacher_val:.4f}, test {teacher_test:.4f}; load {time.time() - t0:.0f} s", flush=True)
 
     model = Student(a).to(dev)
@@ -162,7 +180,8 @@ def main():
         fproj = nn.Sequential(nn.LayerNorm(N_FEAT), nn.Linear(N_FEAT, 256), nn.GELU(), nn.Linear(256, a.con_dim)).to(dev)
         groups.append({"params": fproj.parameters(), "lr": a.lr, "weight_decay": a.weight_decay})
     opt = torch.optim.AdamW(groups)
-    c0 = K + (N_FEAT if a.beta > 0 else 0)
+    fd = a.feat_dims if a.beta > 0 or a.delta > 0 else 0
+    c0 = K + fd
     warm = 500
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s + 1) / warm) * (0.05 + 0.95 * 0.5 * (1 + math.cos(s / a.steps * math.pi))))
 
@@ -184,8 +203,12 @@ def main():
         loss = a.alpha * loss_soft + (1 - a.alpha) * loss_true
         if a.beta > 0:
             fv = fvalid[i]
-            loss_feat = F.mse_loss(o[fv, K:K + N_FEAT].float(), feat[i][fv].float())
+            loss_feat = F.mse_loss(o[fv, K:K + fd].float(), feat[i][fv][:, :fd].float())
             loss = loss + a.beta * loss_feat
+        if a.delta > 0:
+            ir = torch.randint(0, len(RX), (a.rand_batch,), device=dev)
+            loss_rand = F.mse_loss(model(RX[ir])[:, K:K + fd].float(), RF[ir].float())
+            loss = loss + a.delta * loss_rand
         if a.gamma > 0:
             j = torch.nonzero(fvalid[i])[:a.con_batch, 0]
             s_ = F.normalize(o[j, c0:c0 + a.con_dim].float(), dim=1)
@@ -207,6 +230,8 @@ def main():
                 r["loss_feat"] = round(loss_feat.item(), 4)
             if a.gamma > 0:
                 r["loss_con"] = round(loss_con.item(), 4)
+            if a.delta > 0:
+                r["loss_rand"] = round(loss_rand.item(), 4)
             log.append(r)
             print(r, flush=True)
             if r["val5_OA"] > best:
