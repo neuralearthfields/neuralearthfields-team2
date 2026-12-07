@@ -29,8 +29,13 @@ from overfit.models import build
 from overfit.train import batch_idx, errors, errors_and_pool, strip
 
 
+CLIP_PCT = 100.0  # set from --clip-pct: scale from this percentile of |w| per column (outliers are clamped)
+
+
 def scale_of(w, qmax):
-    return (w.detach().abs().amax(dim=0) / qmax).clamp_min(1e-12)  # one scale per column
+    a = w.detach().abs()
+    top = a.amax(dim=0) if CLIP_PCT >= 100 else torch.quantile(a, CLIP_PCT / 100, dim=0)
+    return (top / qmax).clamp_min(1e-12)  # one scale per column
 
 
 def quantize(w, qmax):
@@ -85,7 +90,10 @@ def main():
     ap.add_argument("--compile", action="store_true", help="torch.compile the QAT step")
     ap.add_argument("--give-up-step", type=int, default=0, help="at this QAT step, stop if errors > --give-up-errors; 0 = off")
     ap.add_argument("--give-up-errors", type=int, default=100)
+    ap.add_argument("--clip-pct", type=float, default=100.0, help="scale from this percentile of |w| per column; 100 = max")
     args = ap.parse_args()
+    global CLIP_PCT
+    CLIP_PCT = args.clip_pct
     qmax = 2 ** (args.bits - 1) - 1
 
     init = Path(args.init).expanduser()
