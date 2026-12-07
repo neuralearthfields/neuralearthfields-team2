@@ -17,8 +17,8 @@ One row per approach. States: **proposed**, **running**, **worked**, **failed**.
 
 | ID | Idea | State | Evidence / notes |
 | --- | --- | --- | --- |
-| O4 | Multi-resolution feature grid (hash or dense) + tiny MLP, trained to E = 0, then quantized | proposed | Main route if the organizers accept learned grids as neural (open question 1). Fine-tune after quantizing so it adds no errors |
-| O7 | Grid-free network: Fourier or spherical-harmonic features, or SIREN, + MLP, trained to E = 0 | proposed | The safe route if learned grids are refused. Compare file size at E = 0 with O4 |
+| O4 | Multi-resolution feature grid (hash or dense) + tiny MLP, trained to E = 0, then quantized | running | Main route if the organizers accept learned grids as neural (open question 1). Fine-tune after quantizing so it adds no errors |
+| O7 | Grid-free network: Fourier or spherical-harmonic features, or SIREN, + MLP, trained to E = 0 | running | The safe route if learned grids are refused. Compare file size at E = 0 with O4 |
 | O8 | Quantization-aware and sparse training, then a deflated ZIP | proposed | P is the ZIP size, so zeros and low-entropy int8/int4 weights shrink the file at no cost. Pack int4 into uint8 and unpack with standard ONNX ops (check ORT 1.22) |
 | O9 | First layer from fixed pseudo-random numbers computed inside the ONNX (deterministic hash of an index, not stored) | proposed | Random Fourier features cost 0 bytes; only learned layers are stored. Check it is deterministic in ORT 1.22 CPU |
 | O10 | Train big to E = 0, then prune and quantize, fine-tuning until E = 0 again | proposed | Reliable path from a working model to a small one |
