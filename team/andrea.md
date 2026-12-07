@@ -8,9 +8,8 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 
 | Task | Agent | Files | Done when | State |
 | --- | --- | --- | --- | --- |
-| Exit ticket: first submission on the leaderboard | — | — | Any valid ONNX scored for team T2 by ~19:00, 7 Dec | Not started. Blocked on the team assignment on the Space |
+| Exit ticket: first submission on the leaderboard | Claude | `runs/1207-1751-af-baseline-wrapmlp-s0/out/submission.zip` | Any valid ONNX scored for team T2 by ~19:00, 7 Dec | Candidate ready (baseline, `check` PASS). Waiting for Andrea's yes to upload; Space team assignment not yet confirmed |
 | Check the local scorer on real data: download the 5 km parquet and test file to `data/`, run `uv run python scripts/score.py selfcheck`; check `pyarrow` in the MARVIN env | Agent | `scripts/score.py` | selfcheck PASS (E = 3,726,802, test acc ≈ 0.333) | Built 7 Dec, tested on synthetic data only |
-| Run the official starter baseline, export, validate (exit ticket) | Claude | `overfit/baseline.py` | Run done, ONNX passes `submit.py check` | Running. Data on MARVIN `~/nef/data` (17:50) |
 | Ask the organizers the remaining open questions (hash grids, P definition, where the commit hash goes) | Andrea | docs/challenge.md | Answers recorded with dates | Open |
 
 ## Runs
@@ -19,5 +18,5 @@ One row per run: add it when you launch, update it when the job ends. For the Ov
 
 | Run ID | Idea | Commit / config / seed | Where / job ID | E (5 km) | Size MB | Held-out acc. (set) | Artifact + SHA-256 | State and takeaway |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1207-1751-af-baseline-wrapmlp-s0 | Starter baseline (exit ticket) | 4ee8b9d, `python -m overfit.baseline` (5000 steps, batch 4096, Adam 1e-3), seed 0 | `hackathon_team2`, job 29544020 | | | | | Running |
+| 1207-1751-af-baseline-wrapmlp-s0 | Starter baseline (exit ticket) | 4ee8b9d, `python -m overfit.baseline` (5000 steps, batch 4096, Adam 1e-3), seed 0 | `hackathon_team2`, job 29544020 | 1,995,104 | 3.73 (deflated ZIP; ONNX 4.02) | 0.641 (2,655 test pts) | `runs/…/out/submission.zip`, SHA-256 `86fb4b79…157e61` | Done, 12 s training. `submit.py check` PASS, CPU estimate 130 s of 600. Matches the leaderboard starter (E 1,983,927) |
 | 1207-1736-af-smoke-resv-s0 (and setup tests `1207-1539-smoke-gpu-s0`, `1207-1708-linux-portability-test`, `1207-1714-af-metest-s0`, `1207-1733-af-portable-s0`, `1207-1734-af-portable2-s0`, `1207-1735-ak-linux2-s0`) | Setup tests of `marvin.sh` | `scripts/smoke_test.py` | `hackathon_team2`, job 29543873, mlgpu004 | — | — | — | — | All COMPLETED. Works on macOS and Linux (no rsync, any Python name, CRLF `.me`); A40 in our reservation, matmul 0.122 s; GPU cap counted 1 of 4 |

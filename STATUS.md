@@ -35,7 +35,7 @@ Shared code lives in `nef/` (Andrea owns it; both may change it, AGENTS.md secti
 
 | Award | Run ID | Score | Size (P) | ONNX SHA-256 | Submitted? |
 | --- | --- | --- | --- | --- | --- |
-| Most Efficient Overfitter | — | — | — | — | No |
+| Most Efficient Overfitter | 1207-1751-af-baseline-wrapmlp-s0 (starter baseline) | E = 1,995,104 (local) | 3.73 MB | `86fb4b79fe46db640bc8770fe9e6ba9a0464217bb83e103754c2c26d93157e61` | No (check PASS, waiting for upload) |
 | Overparameterized Interpolator | — | — | — | — | No |
 
 The known-good fallback is the first row that passed the official evaluator. Never delete it.
