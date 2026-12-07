@@ -47,7 +47,7 @@ def main():
                     dropout=a.get("dropout", 0.0)).to(dev)
     model.load_state_dict(ck["state"])
     model.eval()
-    roots = [data / "aef" / f"{args.year}_L{lv}" for lv in (a.get("levels") or [a["level"]])]
+    roots = [sat_sample.root_of(data, key) for key in (a.get("sets") or [f"L{a['level']}"])]
 
     # RING order: pixel index grows from north to south, so an index range is a latitude band.
     first = int(hp.ang2pix(args.nside, 0.0, args.lat_max, lonlat=True))

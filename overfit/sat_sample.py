@@ -18,6 +18,12 @@ from pathlib import Path
 import numpy as np
 
 POOLS = (1, 3, 9)
+
+
+def root_of(data, key):
+    """Feature-set key -> folder: "L5" = 2021 at level 5, "2020_L5" = another year."""
+    year, lvl = key.split("_L") if "_" in key else ("2021", key[1:])
+    return data / "aef" / f"{year}_L{lvl}"
 DIM = 64 * len(POOLS)
 _META = _ROOT = None
 
@@ -118,12 +124,13 @@ def main():
     import pyarrow.parquet as pq
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--year", type=int, default=2021)
+    ap.add_argument("--set", default=None, help='feature set: "L4" (2021, level 4) or "2020_L5"')
     ap.add_argument("--level", type=int, default=5)
     ap.add_argument("--workers", type=int, default=32)
     args = ap.parse_args()
+    key = args.set or f"L{args.level}"
     data = Path(os.environ.get("DATA_DIR", "data"))
-    root = data / "aef" / f"{args.year}_L{args.level}"
+    root = root_of(data, key)
     metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args)}
     for name in ("test", "train"):
         t = pq.read_table(data / f"worldcover_{name}.parquet", columns=["worldcover", "geometry"])
@@ -131,7 +138,7 @@ def main():
         lat = pc.struct_field(t["geometry"], "y").to_numpy()
         t0 = time.time()
         feat, valid = features(lon, lat, root, args.workers)
-        np.savez(data / "aef" / f"feat_L{args.level}_{name}.npz", feat=feat, valid=valid)
+        np.savez(data / "aef" / f"feat_{key}_{name}.npz", feat=feat, valid=valid)
         metrics[name] = {"points": len(lon), "valid": float(valid.mean()), "seconds": round(time.time() - t0, 1)}
         print(name, metrics[name], flush=True)
     out = Path(os.environ.get("OUT_DIR", "outputs"))
