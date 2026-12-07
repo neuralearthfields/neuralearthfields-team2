@@ -3,7 +3,7 @@
 On int8 grid tables zlib's default match search wastes bits: Z_RLE or Z_FILTERED give a ZIP about 3 % smaller.
 The result is an ordinary deflated ZIP (method 8), written by Python's own zipfile.
 
-Run: python -m overfit.rezip IN.zip|model.onnx OUT.zip
+Run: python -m overfit.rezip IN.zip|model.onnx OUT.zip [--layout]   (--layout: also store tables column by column where smaller)
 """
 
 import sys
@@ -71,12 +71,51 @@ def write_zip(zip_path, onnx_path):
     return name
 
 
+def best_layout(path):
+    """Rewrite model.onnx in place: an int8 table is stored column by column when that packs smaller (deflate then
+    uses one Huffman code per column), and read back with a Transpose. Same values. Returns how many were changed."""
+    import numpy as np
+    import onnx
+    from onnx import helper, numpy_helper
+
+    m = onnx.load(path)
+    inits = {t.name: t for t in m.graph.initializer}
+    size = lambda b: min(len(_deflate(b, [(k, len(b))])) for k in STRATEGIES)
+    changed = 0
+    for node in list(m.graph.node):
+        if node.op_type != "DequantizeLinear" or node.input[0] not in inits:
+            continue
+        axis = [a for a in node.attribute if a.name == "axis"]
+        q = numpy_helper.to_array(inits[node.input[0]])
+        if q.ndim != 2 or not axis or axis[0].i != 1:
+            continue
+        qt = np.ascontiguousarray(q.T)
+        if size(qt.tobytes()) >= size(q.tobytes()):
+            continue
+        m.graph.initializer.remove(inits[node.input[0]])
+        m.graph.initializer.append(numpy_helper.from_array(qt, node.input[0]))
+        axis[0].i = 0
+        out = node.output[0]
+        node.output[0] = out + "_cm"
+        m.graph.node.insert(list(m.graph.node).index(node) + 1, helper.make_node("Transpose", [out + "_cm"], [out], perm=[1, 0]))
+        changed += 1
+    onnx.checker.check_model(m)
+    onnx.save(m, path)
+    return changed
+
+
 def main():
-    src, dst = Path(sys.argv[1]), Path(sys.argv[2])
-    if src.suffix == ".zip":
+    layout = "--layout" in sys.argv
+    src, dst = (Path(a) for a in sys.argv[1:] if a != "--layout")
+    if src.suffix == ".zip" or layout:
         tmp = dst.with_suffix(".onnx.tmp")
-        with zipfile.ZipFile(src) as z:
-            tmp.write_bytes(z.read("model.onnx"))
+        if src.suffix == ".zip":
+            with zipfile.ZipFile(src) as z:
+                tmp.write_bytes(z.read("model.onnx"))
+        else:
+            tmp.write_bytes(src.read_bytes())
+        if layout:
+            print(f"tables stored column by column: {best_layout(tmp)}")
         name = write_zip(dst, tmp)
         tmp.unlink()
     else:

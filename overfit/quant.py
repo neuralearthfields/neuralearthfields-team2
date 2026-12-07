@@ -27,7 +27,7 @@ from torch.nn.utils import parametrize
 
 from overfit.baseline import load
 from overfit.models import build
-from overfit.rezip import write_zip
+from overfit.rezip import best_layout, write_zip
 from overfit.train import batch_idx, errors, errors_and_pool, strip
 
 
@@ -240,6 +240,7 @@ def main():
     to_int8_onnx(out / "model.onnx", qtables)
     if args.mlp_half:
         half_onnx(out / "model.onnx", [f"{n}.weight" for n, _ in linears])
+    best_layout(out / "model.onnx")
     write_zip(out / "submission.zip", out / "model.onnx")
 
     zip_mb = (out / "submission.zip").stat().st_size / 1e6
