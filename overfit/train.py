@@ -40,6 +40,7 @@ def parse():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-stop-at-zero", action="store_true", help="keep training after E = 0")
     ap.add_argument("--compile", action="store_true", help="torch.compile the training step")
+    ap.add_argument("--l1", type=float, default=0.0, help="L1 weight on encoder tables (sparser, better-compressing grid)")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -92,6 +93,8 @@ def main():
     for step in range(1, args.steps + 1):
         idx = torch.randint(0, len(y), (args.batch,), device=dev)
         loss = F.cross_entropy(fwd(x[idx]), y[idx])
+        if args.l1 > 0:
+            loss = loss + args.l1 * sum(p.abs().mean() for p in enc)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
