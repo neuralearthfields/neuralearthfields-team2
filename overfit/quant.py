@@ -44,13 +44,24 @@ def quantize(w, qmax):
 
 
 class FakeQuant(nn.Module):
-    def __init__(self, qmax):
+    def __init__(self, qmax, mask=None):
         super().__init__()
         self.qmax = qmax
+        self.register_buffer("mask", mask)  # 1 = keep, 0 = pruned (fixed at 0)
 
     def forward(self, w):
+        if self.mask is not None:
+            w = w * self.mask
         q, s = quantize(w, self.qmax)
         return q * s + (w - w.detach())  # exact int8 values forward, straight-through gradient
+
+
+def prune_mask(w, frac):
+    """Keep the largest (1 - frac) of |w| in this table; the rest become fixed zeros."""
+    if frac <= 0:
+        return None
+    thr = torch.quantile(w.detach().abs().flatten().float()[: 2**24], frac)
+    return (w.detach().abs() > thr).to(w.dtype)
 
 
 def to_int8_onnx(path, tables):
@@ -91,6 +102,7 @@ def main():
     ap.add_argument("--give-up-step", type=int, default=0, help="at this QAT step, stop if errors > --give-up-errors; 0 = off")
     ap.add_argument("--give-up-errors", type=int, default=100)
     ap.add_argument("--clip-pct", type=float, default=100.0, help="scale from this percentile of |w| per column; 100 = max")
+    ap.add_argument("--prune-frac", type=float, default=0.0, help="zero the smallest |w| share of each table, fixed during QAT")
     args = ap.parse_args()
     global CLIP_PCT
     CLIP_PCT = args.clip_pct
@@ -110,8 +122,11 @@ def main():
     model.load_state_dict(torch.load(init / "model.pt", map_location=dev))
     model.eval()
     e_fp32 = errors(model, x, y)
+    masks = []
     for i in range(len(model.encoder.tables)):
-        parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmax))
+        mask = prune_mask(model.encoder.tables[i], args.prune_frac)
+        masks.append(mask)
+        parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmax, mask))
     e_ptq = errors(model, x, y)
     print(f"fp32 E = {e_fp32}, int{args.bits} PTQ E = {e_ptq}", flush=True)
 
@@ -154,6 +169,8 @@ def main():
         for i in range(len(model.encoder.tables)):
             parametrize.remove_parametrizations(model.encoder.tables, str(i), leave_parametrized=False)
             t = model.encoder.tables[i]
+            if masks[i] is not None:
+                t.mul_(masks[i])
             q, s = quantize(t, qmax)
             t.copy_(q * s)
             qtables[f"encoder.tables.{i}"] = (q, s)
@@ -175,6 +192,7 @@ def main():
     zip_mb = (out / "submission.zip").stat().st_size / 1e6
     metrics = {
         "run_id": os.environ.get("RUN_ID"), "init": str(init), "args": vars(args), "train_args": vars(targs),
+        "zero_frac": float(sum(int((q == 0).sum()) for q, _ in qtables.values()) / sum(q.numel() for q, _ in qtables.values())),
         "errors_fp32": e_fp32, "errors_ptq": e_ptq, "errors_5km": e, "acc_test_2655": test_acc,
         "onnx_mb": (out / "model.onnx").stat().st_size / 1e6, "zip_mb": zip_mb,
         "score_S": zip_mb + e**2, "qat_seconds": round(time.time() - t0, 1), "log": log,
