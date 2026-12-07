@@ -27,6 +27,7 @@ Predict global land cover (11 ESA WorldCover classes) from longitude and latitud
 | [scripts/marvin.sh](scripts/marvin.sh) | How agents submit, watch, fetch and cancel MARVIN jobs ([runbook](docs/compute.md)) |
 | [scripts/submit.py](scripts/submit.py) | Check an ONNX against the official rules; upload (uploader only); list scores. Run with `uv run python` |
 | [scripts/score.py](scripts/score.py) | Run the official evaluator locally at a pinned revision |
+| [scripts/watch_health.sh](scripts/watch_health.sh) | Health watch for your MARVIN jobs (quota, failures, stalls, idle GPUs); runs [scripts/health.py](scripts/health.py) on the login node ([runbook](docs/compute.md)) |
 | [SUBMISSIONS.md](SUBMISSIONS.md) | One row per competition upload, with its Git commit |
 | `.claude/skills/` | Agent routines: `run-job`, `jobs`, `submit` (Claude loads them; other agents can read the `SKILL.md` files) |
 | [starter.ipynb](starter.ipynb), `pyproject.toml`, `uv.lock` | The organizers' starter (below) and our shared Python environment |

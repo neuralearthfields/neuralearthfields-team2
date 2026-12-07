@@ -15,6 +15,7 @@ Agents do all cluster work through [scripts/marvin.sh](../scripts/marvin.sh). Th
 | GPU share | With a reservation set, `submit` refuses to go past **4 GPUs** queued or running for your user in it (`MARVIN_GPU_CAP`, default 4; `0` turns it off). `scripts/marvin.sh team` lists both teammates' jobs in the reservation and your GPU count |
 | Submit | `scripts/marvin.sh submit -n <idea-variant> [-g GPUS] [-c CPUS] [-m MEM_GB] [-t HH:MM:SS] [-p PARTITION] [-r RESERVATION] -- python <script> [args]` |
 | Wait until done | `scripts/marvin.sh wait <RUN_ID>`. Run it in the background (Bash `run_in_background`) so you are notified when the job ends; it then prints the state and the log tail |
+| Health watch | **Keep it running while you have jobs.** `scripts/watch_health.sh [--include=REGEX] [--exclude=REGEX] [--target N]` (Claude: Monitor tool, re-arm it every 30 min). Every 45 s it prints each new problem once: home over 70 of 100 GB, a watched job FAILED / CANCELLED / TIMEOUT, no log output for 6 min, error lines (quota, Traceback, OOM, Killed) in running logs, < 10 min to the time limit, fewer than `--target` watched jobs, MARVIN unreachable. The regexes pick your jobs by run name, e.g. `--include='interp\|sat' --target 2`. Built after the 21:04 quota crash (7 Dec) |
 | Look while running | `scripts/marvin.sh status [RUN_ID]`, `scripts/marvin.sh logs <RUN_ID> [LINES]` |
 | Get results | `scripts/marvin.sh fetch <RUN_ID>` copies `out/` and the log to `runs/<RUN_ID>/` (files over 50 MB skipped unless `--all`) |
 | Stop | `scripts/marvin.sh cancel <RUN_ID>` |
