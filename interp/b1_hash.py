@@ -1,9 +1,14 @@
-"""B1 and B2 (ported from Ananda's pre-event bench, pgdm/nef, configs/b1_hash.yaml, b2_hash_*.yaml) on the real 5 km grid,
+"""B1, B2 and B4 (ported from Ananda's pre-event bench, pgdm/nef, configs/b1_hash.yaml, b2_hash_*.yaml) on the real 5 km grid,
 for the Interpolator.
 
 B2 (--frozen geoclip | satclip-l10 | satclip-l40): B1's hash features concatenated with LayerNorm + Linear(D -> 256) of a
 frozen pretrained location encoder (interp/pretrained.py, weights in $DATA_DIR/weights), then the same ResMLP. The frozen
 embeddings of all 5 km points are computed once (float16 on the GPU); the exported ONNX contains the frozen encoder.
+
+B4 (--model fourier, pgdm/nef configs/b4_*.yaml): Fourier features of the unit-sphere point in 5 bands, wavelength
+20000 -> 10 km (log-uniform per band, random direction, --per-band frequencies each; sin and cos) -> class network:
+--mlp resmlp (B4: ResMLP 512 x 4), siren (B4-S: plain SIREN 512 x 4), resiren_avg (B4-RC: Climplicit ReSIREN 1024 x 12).
+The bands stop at the 10 km Nyquist limit of the 5 km labels, so B4 is smooth by construction.
 
 Model: (lon, lat) -> unit vector u -> 3D multiresolution hash grid on u * R in km (12 levels, cells geometric from 2000 km to
 5 km, 2^20 entries x 4 features per level, 8 corners, trilinear) -> pre-norm residual MLP (width 256, 3 blocks, GELU) -> 11.
@@ -103,6 +108,98 @@ class HashGrid3D(nn.Module):
         return torch.cat(out, 1)
 
 
+FOURIER_BANDS = [[20000.0, 2500.0], [2500.0, 600.0], [600.0, 150.0], [150.0, 40.0], [40.0, 10.0]]
+
+
+class FourierBands(nn.Module):
+    """As pgdm/nef FourierBands: per band, sin / cos(2 pi b . u), |b| = R / lambda, lambda log-uniform, random direction."""
+
+    def __init__(self, bands, per_band, seed=0):
+        super().__init__()
+        g = torch.Generator().manual_seed(seed)
+        bs = []
+        for lmax, lmin in bands:
+            lam = torch.exp(torch.empty(per_band).uniform_(math.log(lmin), math.log(lmax), generator=g))
+            d = torch.randn(per_band, 3, generator=g)
+            bs.append(d / d.norm(dim=1, keepdim=True) * (EARTH_R_KM / lam).unsqueeze(1))
+        self.register_buffer("B", torch.cat(bs) * (2 * math.pi))  # 2 pi folded in
+        self.out_dim = 2 * len(bands) * per_band
+
+    def forward(self, u):
+        a = u @ self.B.T
+        return torch.cat((torch.sin(a), torch.cos(a)), 1)
+
+
+class SineLayer(nn.Module):
+    """sin(w0 (W x + b)); SIREN hidden-layer init W ~ U(+-sqrt(6 / in) / w0), b = 0 (pgdm/nef)."""
+
+    def __init__(self, n_in, n_out, w0=1.0):
+        super().__init__()
+        self.w0, self.linear = w0, nn.Linear(n_in, n_out)
+        with torch.no_grad():
+            b = math.sqrt(6.0 / n_in) / w0
+            self.linear.weight.uniform_(-b, b)
+            self.linear.bias.zero_()
+
+    def forward(self, x):
+        return torch.sin(self.w0 * self.linear(x))
+
+
+class SIREN(nn.Module):
+    """B4-S: plain SIREN, first sine layer + `depth` hidden sine layers, linear head with the SIREN init."""
+
+    def __init__(self, n_in, width, depth, n_out, w0=1.0):
+        super().__init__()
+        self.first = SineLayer(n_in, width, w0)
+        self.hidden = nn.Sequential(*[SineLayer(width, width, w0) for _ in range(depth)])
+        self.out = nn.Linear(width, n_out)
+        with torch.no_grad():
+            b = math.sqrt(6.0 / width) / w0
+            self.out.weight.uniform_(-b, b)
+            self.out.bias.zero_()
+
+    def forward(self, x):
+        return self.out(self.hidden(self.first(x)))
+
+
+class AvgSineLayer(nn.Module):
+    """Climplicit ReSIREN layer: z = (W x + b [+ z_prev]) / 2, returns (sin(w0 z), z); W, b ~ U(+-sqrt(6 / in) / w0)."""
+
+    def __init__(self, n_in, n_out, w0=1.0):
+        super().__init__()
+        self.w0, self.linear = w0, nn.Linear(n_in, n_out)
+        with torch.no_grad():
+            b = math.sqrt(6.0 / n_in) / w0
+            self.linear.weight.uniform_(-b, b)
+            self.linear.bias.uniform_(-b, b)
+
+    def forward(self, x, z_prev=None):
+        z = self.linear(x)
+        if z_prev is not None:
+            z = (z + z_prev) / 2.0
+        return torch.sin(self.w0 * z), z
+
+
+class ReSIRENAvg(nn.Module):
+    """B4-RC: Climplicit-style residual SIREN (skip on the averaged pre-activation), linear head with the same init."""
+
+    def __init__(self, n_in, width, depth, n_out, w0=1.0):
+        super().__init__()
+        self.first = AvgSineLayer(n_in, width, w0)
+        self.blocks = nn.ModuleList([AvgSineLayer(width, width, w0) for _ in range(depth)])
+        self.out = nn.Linear(width, n_out)
+        with torch.no_grad():
+            b = math.sqrt(6.0 / width) / w0
+            self.out.weight.uniform_(-b, b)
+            self.out.bias.uniform_(-b, b)
+
+    def forward(self, x):
+        h, z = self.first(x)
+        for blk in self.blocks:
+            h, z = blk(h, z)
+        return self.out(h)
+
+
 class ResBlock(nn.Module):
     def __init__(self, w):
         super().__init__()
@@ -151,6 +248,30 @@ class B1(nn.Module):
         return self.net(torch.cat((h, self.fproj(emb.float())), 1))
 
 
+class B4(nn.Module):
+    """Fourier bands on the unit sphere -> ResMLP / SIREN / Climplicit ReSIREN."""
+
+    def __init__(self, a):
+        super().__init__()
+        self.enc = FourierBands(FOURIER_BANDS, a.per_band, a.seed)
+        mlp = getattr(a, "mlp", "resmlp")
+        if mlp == "siren":
+            self.net = SIREN(self.enc.out_dim, a.width, a.depth, K, a.w0)
+        elif mlp == "resiren_avg":
+            self.net = ReSIRENAvg(self.enc.out_dim, a.width, a.depth, K, a.w0)
+        else:
+            self.net = ResMLP(self.enc.out_dim, a.width, a.depth, K)
+        self.frozen = None
+
+    def forward(self, coords, emb=None):
+        return self.net(self.enc(lonlat_to_unit(coords)))
+
+
+def build(a, frozen=None):
+    """The model a run's args describe (old runs without --model are hash grids)."""
+    return B4(a) if getattr(a, "model", "hash") == "fourier" else B1(a, frozen)
+
+
 @torch.inference_mode()
 def embed(frozen, x, chunk=2**16):
     return torch.cat([frozen(c).half() for c in x.split(chunk)])
@@ -177,6 +298,10 @@ def scores(y, p):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--model", choices=["hash", "fourier"], default="hash", help="hash = B1 / B2, fourier = B4")
+    ap.add_argument("--mlp", choices=["resmlp", "siren", "resiren_avg"], default="resmlp", help="B4 class network")
+    ap.add_argument("--per-band", type=int, default=256, help="B4: frequencies per Fourier band (5 bands)")
+    ap.add_argument("--w0", type=float, default=1.0, help="B4 SIREN w0")
     ap.add_argument("--levels", type=int, default=12)
     ap.add_argument("--log2t", type=int, default=20)
     ap.add_argument("--feats", type=int, default=4)
@@ -219,11 +344,12 @@ def main():
     print(f"train5 {len(ytr):,}  val5 {len(yva):,}  test {len(ty):,}", flush=True)
 
     frozen = None if a.frozen == "none" else load_frozen(a.frozen, data / "weights")
-    model = B1(a, frozen).to(dev)
+    model = build(a, frozen).to(dev)
     n_par = sum(p.numel() for p in model.parameters() if p.requires_grad)
     n_frozen = sum(p.numel() for p in model.parameters() if not p.requires_grad)
-    print(f"trainable parameters {n_par:,}; frozen {a.frozen} {n_frozen:,}; levels cell km "
-          f"{[round(c, 1) for c in model.enc.cell_km]}; dense {sum(model.enc.dense)}", flush=True)
+    enc_info = (f"levels cell km {[round(c, 1) for c in model.enc.cell_km]}; dense {sum(model.enc.dense)}"
+                if a.model == "hash" else f"fourier features {model.enc.out_dim}, class net {a.mlp} {a.width} x {a.depth}")
+    print(f"trainable parameters {n_par:,}; frozen {a.frozen} {n_frozen:,}; {enc_info}", flush=True)
     etr = eva = e_all = None
     if frozen is not None:
         t1 = time.time()
@@ -237,6 +363,7 @@ def main():
             (table if n.endswith("enc.table") else decay if p.dim() == 2 else other).append(p)
     groups = [dict(params=decay, lr=a.lr, weight_decay=a.weight_decay), dict(params=other, lr=a.lr, weight_decay=0.0),
               dict(params=table, lr=a.lr_table, weight_decay=0.0, eps=1e-15)]
+    groups = [g for g in groups if g["params"]]
     opt = torch.optim.AdamW(groups, betas=(0.9, 0.99))
     warm = max(1, int(a.warmup_frac * a.steps))
 
