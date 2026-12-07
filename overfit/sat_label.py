@@ -47,7 +47,7 @@ def main():
                     dropout=a.get("dropout", 0.0)).to(dev)
     model.load_state_dict(ck["state"])
     model.eval()
-    root = data / "aef" / f"{args.year}_L{a['level']}"
+    roots = [data / "aef" / f"{args.year}_L{lv}" for lv in (a.get("levels") or [a["level"]])]
 
     # RING order: pixel index grows from north to south, so an index range is a latitude band.
     first = int(hp.ang2pix(args.nside, 0.0, args.lat_max, lonlat=True))
@@ -63,7 +63,8 @@ def main():
         ipix = np.arange(s, min(s + args.chunk, last), dtype=np.int64)
         lon, lat = hp.pix2ang(args.nside, ipix, lonlat=True)
         lon = np.where(lon > 180, lon - 360, lon)
-        feat, valid = sat_sample.features(lon, lat, root, args.workers, log=lambda *x, **y: None, passes=1)
+        fv = [sat_sample.features(lon, lat, r, args.workers, log=lambda *x, **y: None, passes=1) for r in roots]
+        feat, valid = np.concatenate([f for f, _ in fv], axis=1), np.all([v for _, v in fv], axis=0)
         idx = np.nonzero(valid)[0]
         if len(idx):
             with torch.inference_mode():

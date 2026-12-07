@@ -59,7 +59,8 @@ def predict(model, feat, valid, coords, chunk=2**17):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--level", type=int, default=5)
-    ap.add_argument("--pools", type=int, nargs="+", default=[0, 1, 2], help="which of own pixel / 3x3 / 9x9 means to use")
+    ap.add_argument("--levels", type=int, nargs="+", default=None, help="several overview levels: their features are joined (3 groups of 64 each)")
+    ap.add_argument("--pools", type=int, nargs="+", default=None, help="which feature groups to use (per level: own pixel, 3x3 mean, 9x9 mean); default all")
     ap.add_argument("--no-coords", action="store_true")
     ap.add_argument("--no-emb", action="store_true")
     ap.add_argument("--width", type=int, default=1024)
@@ -74,6 +75,8 @@ def main():
     ap.add_argument("--val-frac", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    args.levels = args.levels or [args.level]
+    args.pools = args.pools if args.pools is not None else list(range(3 * len(args.levels)))
     data = Path(os.environ.get("DATA_DIR", "data"))
     out = Path(os.environ.get("OUT_DIR", "outputs"))
     out.mkdir(parents=True, exist_ok=True)
@@ -83,8 +86,10 @@ def main():
 
     def get(name):
         x, y = load(data / f"worldcover_{name}.parquet")
-        z = np.load(data / "aef" / f"feat_L{args.level}_{name}.npz")
-        return torch.from_numpy(z["feat"]).to(dev), torch.from_numpy(z["valid"]).to(dev), x.to(dev), y.to(dev)
+        zs = [np.load(data / "aef" / f"feat_L{lv}_{name}.npz") for lv in args.levels]
+        feat = torch.cat([torch.from_numpy(z["feat"]).to(dev) for z in zs], dim=1)
+        valid = torch.from_numpy(np.all([z["valid"] for z in zs], axis=0)).to(dev)
+        return feat, valid, x.to(dev), y.to(dev)
 
     f, v, x, y = get("train")
     tf, tv, tx, ty = get("test")
