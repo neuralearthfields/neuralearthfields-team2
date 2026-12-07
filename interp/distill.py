@@ -7,8 +7,11 @@ It sees only the 5,504,940 coarse points and gets two kinds of guidance from the
   3b. contrastive alignment (--gamma): another output, projected with a training-only head, must match the
      AlphaEarth embedding of its own point against the other points in the batch (symmetric InfoNCE, as SatCLIP).
   Training only: the exported ONNX keeps the 11 class logits and still takes nothing but (lon, lat).
-No point of the 1 km grid is used. Selection on val5 (the teacher's held-out 10 %, true labels never trained on);
-the 2,655 test points are off the 5 km grid, so they measure interpolation.
+No point of the 1 km grid is used. Selection on val5 (the teacher's held-out 10 %). By default the student never
+sees the val5 points at all (no true label, no teacher target), so val5 measures interpolation to unseen places.
+With --teacher-on-val (the first runs, up to 1208-0337) the student trained on the teacher's targets at the val5
+points: val5 then partly measures how well it copies the teacher there, and rises as jitter shrinks (not honest).
+The 2,655 test points are off the 5 km grid, so they measure interpolation either way.
 
 Run: python -m interp.distill --teacher <sat_teacher or interp.ctx out dir> [--alpha 0.7 --beta 0.1 --jitter-km 6]
 """
@@ -116,6 +119,8 @@ def main():
     ap.add_argument("--weight-decay", type=float, default=1e-4)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--patience", type=int, default=8)
+    ap.add_argument("--teacher-on-val", action="store_true",
+                    help="also train on the teacher's targets at the val5 points (old behaviour; val5 is then not honest)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     data = Path(os.environ.get("DATA_DIR", "data"))
@@ -138,6 +143,7 @@ def main():
     va = perm[:n_val]
     is_tr = torch.ones(len(y), dtype=torch.bool, device=dev)
     is_tr[va] = False
+    pool = torch.arange(len(y), device=dev) if a.teacher_on_val else torch.nonzero(is_tr)[:, 0]
     teacher_val = float((pt[va].argmax(1) == y[va]).float().mean())
     teacher_test = float((pt_test.to(dev).float().argmax(1) == ty).float().mean())
     feat = None
@@ -169,7 +175,7 @@ def main():
 
     best, since, log, t0 = -1.0, 0, [], time.time()
     for step in range(1, a.steps + 1):
-        i = torch.randint(0, len(y), (a.batch,), device=dev)  # all 5 km points: teacher targets everywhere
+        i = pool[torch.randint(0, len(pool), (a.batch,), device=dev)]
         o = model(jitter(x[i], a.jitter_km))
         logp = o[:, :K].float().log_softmax(1)
         loss_soft = -(pt[i] * logp).sum(1).mean()
