@@ -1,0 +1,165 @@
+"""Quantize a trained hash-grid model's tables to int8 (ideas O8), fine-tune until E = 0, export.
+
+The grid tables are stored as int8 with one float scale per feature column and read back with a
+standard ONNX DequantizeLinear; the small MLP stays float32. Quantization-aware fine-tuning uses
+fake quantization (straight-through) so the exported int8 model makes exactly the counted errors.
+
+Run: python -m overfit.quant --init ~/nef/runs/<RUN_ID>/out [--qat-steps 20000]
+Outputs in $OUT_DIR: model_q.pt, model.onnx, submission.zip, metrics.json.
+"""
+
+import argparse
+import copy
+import json
+import os
+import time
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import onnx
+import torch
+import torch.nn.functional as F
+from onnx import helper, numpy_helper
+from torch import nn
+from torch.nn.utils import parametrize
+
+from overfit.baseline import load
+from overfit.models import build
+from overfit.train import errors, strip
+
+
+def scale_of(w, qmax):
+    return (w.detach().abs().amax(dim=0) / qmax).clamp_min(1e-12)  # one scale per column
+
+
+def quantize(w, qmax):
+    s = scale_of(w, qmax)
+    return (w.detach() / s).round().clamp(-qmax, qmax), s
+
+
+class FakeQuant(nn.Module):
+    def __init__(self, qmax):
+        super().__init__()
+        self.qmax = qmax
+
+    def forward(self, w):
+        q, s = quantize(w, self.qmax)
+        return q * s + (w - w.detach())  # exact int8 values forward, straight-through gradient
+
+
+def to_int8_onnx(path, tables):
+    """Replace each float table initializer by int8 + scale -> DequantizeLinear (same values)."""
+    m = onnx.load(path)
+    inits = {t.name: t for t in m.graph.initializer}
+    nodes = []
+    for name, (q, s) in tables.items():
+        q, s = q.cpu().to(torch.int8), s.cpu().float()
+        w = numpy_helper.to_array(inits[name])
+        assert np.array_equal(q.float().numpy() * s.numpy(), w), f"{name}: ONNX table differs from int8 values"
+        m.graph.initializer.remove(inits[name])
+        m.graph.initializer.extend([
+            numpy_helper.from_array(q.numpy(), name + "_q"),
+            numpy_helper.from_array(s.numpy().astype(np.float32), name + "_scale"),
+            numpy_helper.from_array(np.zeros(len(s), np.int8), name + "_zp"),
+        ])
+        nodes.append(helper.make_node("DequantizeLinear", [name + "_q", name + "_scale", name + "_zp"], [name], axis=1))
+    for n in reversed(nodes):
+        m.graph.node.insert(0, n)
+    onnx.checker.check_model(m)
+    onnx.save(m, path)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--init", required=True, help="run out/ dir with model.pt and metrics.json")
+    ap.add_argument("--bits", type=int, default=8)
+    ap.add_argument("--qat-steps", type=int, default=20000)
+    ap.add_argument("--batch", type=int, default=65536)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--lr-enc", type=float, default=1e-3)
+    ap.add_argument("--eval-every", type=int, default=500)
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+    qmax = 2 ** (args.bits - 1) - 1
+
+    init = Path(args.init).expanduser()
+    targs = argparse.Namespace(**json.loads((init / "metrics.json").read_text())["args"])
+    data = Path(os.environ.get("DATA_DIR", "data"))
+    out = Path(os.environ.get("OUT_DIR", "outputs"))
+    out.mkdir(parents=True, exist_ok=True)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(args.seed)
+
+    x, y = (t.to(dev) for t in load(data / targs.train_file))
+    tx, ty = (t.to(dev) for t in load(data / targs.test_file))
+    model = build(targs).to(dev)
+    model.load_state_dict(torch.load(init / "model.pt", map_location=dev))
+    model.eval()
+    e_fp32 = errors(model, x, y)
+    for i in range(len(model.encoder.tables)):
+        parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmax))
+    e_ptq = errors(model, x, y)
+    print(f"fp32 E = {e_fp32}, int{args.bits} PTQ E = {e_ptq}", flush=True)
+
+    log, t0, e = [], time.time(), e_ptq
+    if e > 0 and args.qat_steps > 0:
+        enc = list(model.encoder.parameters())
+        opt = torch.optim.Adam(
+            [{"params": enc, "lr": args.lr_enc}, {"params": model.head.parameters(), "lr": args.lr}],
+            betas=(0.9, 0.99), eps=1e-15,
+        )
+        model.train()
+        for step in range(1, args.qat_steps + 1):
+            idx = torch.randint(0, len(y), (args.batch,), device=dev)
+            loss = F.cross_entropy(model(x[idx]), y[idx])
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            if step % args.eval_every == 0:
+                model.eval()
+                e = errors(model, x, y)
+                model.train()
+                log.append({"step": step, "loss": round(loss.item(), 6), "errors": e, "sec": round(time.time() - t0, 1)})
+                print(log[-1], flush=True)
+                if e == 0:
+                    break
+        model.eval()
+        e = errors(model, x, y)
+
+    qtables = {}
+    with torch.no_grad():
+        for i in range(len(model.encoder.tables)):
+            parametrize.remove_parametrizations(model.encoder.tables, str(i), leave_parametrized=False)
+            t = model.encoder.tables[i]
+            q, s = quantize(t, qmax)
+            t.copy_(q * s)
+            qtables[f"encoder.tables.{i}"] = (q, s)
+    assert errors(model, x, y) == e
+    test_acc = 1 - errors(model, tx, ty) / len(ty)
+    torch.save(model.state_dict(), out / "model_q.pt")
+
+    cpu = copy.deepcopy(model).cpu().eval()
+    torch.onnx.export(
+        cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
+        dynamic_shapes=({0: torch.export.Dim("batch", min=1)},), dynamo=True,
+    ).save(out / "model.onnx")
+    (out / "model.onnx.data").unlink(missing_ok=True)
+    strip(out / "model.onnx")
+    to_int8_onnx(out / "model.onnx", qtables)
+    with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        z.write(out / "model.onnx", arcname="model.onnx")
+
+    zip_mb = (out / "submission.zip").stat().st_size / 1e6
+    metrics = {
+        "run_id": os.environ.get("RUN_ID"), "init": str(init), "args": vars(args), "train_args": vars(targs),
+        "errors_fp32": e_fp32, "errors_ptq": e_ptq, "errors_5km": e, "acc_test_2655": test_acc,
+        "onnx_mb": (out / "model.onnx").stat().st_size / 1e6, "zip_mb": zip_mb,
+        "score_S": zip_mb + e**2, "qat_seconds": round(time.time() - t0, 1), "log": log,
+    }
+    print(json.dumps({k: v for k, v in metrics.items() if k != "log"}, indent=2))
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
+
+
+if __name__ == "__main__":
+    main()
