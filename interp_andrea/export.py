@@ -71,6 +71,18 @@ class Int8Grid(HalfGrid):
         return torch.nn.functional.embedding(idx, getattr(self, f"table{i}")).float() * getattr(self, f"scale{i}")
 
 
+def inline(path):
+    """The exporter moves the tensors of a model over 1.5 GiB to a side file; put them back: one file is required."""
+    side = path.with_name(path.name + ".data")
+    if side.exists():
+        import onnx
+
+        m = onnx.load(path)  # reads the side file too
+        onnx.save(m, path)
+        side.unlink()
+    assert path.stat().st_size < 2**31, f"model.onnx is {path.stat().st_size / 2**30:.2f} GiB: over the 2 GiB limit"
+
+
 def export(model, out, half=False, zip_level=1, check_points=None, int8=False, labels=None):
     """Write out/model.onnx and out/submission.zip. Moves `model` to the CPU (no second copy of a huge model).
 
@@ -89,7 +101,7 @@ def export(model, out, half=False, zip_level=1, check_points=None, int8=False, l
         cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
         dynamic_shapes=({0: torch.export.Dim("batch", min=1)},), dynamo=True,
     ).save(path)
-    assert not (out / "model.onnx.data").exists(), "the model was saved with external data: over 2 GiB?"
+    inline(path)
     strip(path)
     with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=zip_level) as zf:
         zf.write(path, arcname="model.onnx")
@@ -127,6 +139,7 @@ def main():
     ap.add_argument("--half", action="store_true")
     ap.add_argument("--int8", action="store_true")
     ap.add_argument("--zip-level", type=int, default=1)
+    ap.add_argument("--lean", action="store_true", help="keep only submission.zip")
     a = ap.parse_args()
     init = Path(a.init).expanduser()
     out = Path(os.environ.get("OUT_DIR", "outputs"))
@@ -137,6 +150,8 @@ def main():
     g = torch.Generator().manual_seed(0)
     pts = torch.stack((torch.rand(200_000, generator=g) * 360 - 180, torch.rand(200_000, generator=g) * 140 - 60), dim=1)
     res = {"run_id": os.environ.get("RUN_ID"), "init": str(init), **export(model, out, a.half, a.zip_level, pts, int8=a.int8)}
+    if a.lean:
+        (out / "model.onnx").unlink()  # submission.zip holds it
     print(json.dumps(res, indent=2))
     (out / "metrics.json").write_text(json.dumps(res, indent=2))
 
