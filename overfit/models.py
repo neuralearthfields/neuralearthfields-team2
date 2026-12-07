@@ -37,8 +37,11 @@ class HashGrid(nn.Module):
     """
 
     def __init__(self, levels=16, feats=2, log2t=19, base=8, finest=4096, dense_res=0, dense_feats=4, gate=False,
-                 table_size=0):
+                 table_size=0, equal_area=False):
         super().__init__()
+        # equal_area (ideas O22): the vertical grid axis is sin(lat), so every cell covers the same area
+        # and the HEALPix training points are spread evenly over the cells at every latitude.
+        self.equal_area = equal_area
         t = table_size or 2**log2t  # table_size: any entry count, for steps finer than a power of two
         growth = math.exp((math.log(finest) - math.log(base)) / max(levels - 1, 1))
         self.res = [int(round(base * growth**i)) for i in range(levels)]
@@ -74,16 +77,21 @@ class HashGrid(nn.Module):
         r = self.res[level]
         m = torch.zeros(self.size[level], dtype=torch.bool, device=coords.device)
         for c in coords.split(chunk):
-            x, y = (c[:, 0] + 180) / 360 * (2 * r), (c[:, 1] + 90) / 180 * r
+            x, y = (c[:, 0] + 180) / 360 * (2 * r), self.v(c) * r
             xi, yi = x.floor().long(), y.floor().long().clamp(0, r - 1)
             for dx in (0, 1):
                 for dy in (0, 1):
                     m[(yi + dy) * (2 * r) + (xi + dx) % (2 * r)] = True
         return m
 
+    def v(self, coords):
+        if self.equal_area:
+            return (torch.sin(coords[:, 1] * (math.pi / 180)) + 1) / 2
+        return (coords[:, 1] + 90) / 180
+
     def forward(self, coords):
         u = (coords[:, 0] + 180) / 360
-        v = (coords[:, 1] + 90) / 180
+        v = self.v(coords)
         out = []
         for r, size, dense, table in zip(self.res, self.size, self.dense, self.tables):
             x, y = u * (2 * r), v * r
@@ -146,7 +154,7 @@ def build(args):
     elif args.encoder == "hashgrid":
         enc = HashGrid(args.levels, args.feats, args.log2t, args.base, args.finest,
                        getattr(args, "dense_res", 0), getattr(args, "dense_feats", 4), getattr(args, "gate", False),
-                       getattr(args, "table_size", 0))
+                       getattr(args, "table_size", 0), getattr(args, "equal_area", False))
     else:
         raise ValueError(args.encoder)
     return Net(enc, args.width, args.depth, getattr(args, "prior_levels", 0), getattr(args, "prior_gate", False))
