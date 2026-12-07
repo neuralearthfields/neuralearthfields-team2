@@ -60,6 +60,8 @@ def parse():
     ap.add_argument("--tv", type=float, default=0.0,
                     help="weight on the mean |difference| of east-west neighbours in the dense level, in units of the column maximum (equal neighbours compress)")
     ap.add_argument("--l1-dense", type=float, default=0.0, help="L1 weight on the dense level, in units of the column maximum")
+    ap.add_argument("--gate", action="store_true",
+                    help="scale the hashed levels' features by a gate in (0, 1) computed from the never-hashed levels")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -107,6 +109,14 @@ def plain_state(model):
     return out
 
 
+def raw_tables(model):
+    """The grid tables' trainable tensors, in level order (under fake quantization: the unquantized originals)."""
+    t = model.encoder.tables
+    if hasattr(t, "parametrizations"):
+        return [t.parametrizations[str(i)].original for i in range(len(t))]
+    return list(t)
+
+
 def batch_idx(n, batch, pool, frac, dev):
     """Random indices, with a share `frac` drawn from the hard pool (if any)."""
     k = int(batch * frac) if pool is not None and len(pool) else 0
@@ -129,6 +139,7 @@ def main():
     tx, ty = (t.to(dev) for t in load(data / args.test_file))
     model = build(args).to(dev)
     enc = [p for p in model.encoder.parameters()]
+    tabs = raw_tables(model)
     opt = torch.optim.Adam(
         [{"params": enc, "lr": args.lr_enc}, {"params": model.head.parameters(), "lr": args.lr}],
         betas=(0.9, 0.99), eps=1e-15,
@@ -161,14 +172,14 @@ def main():
             for i in range(nt):
                 qm = 2 ** (args.dense_bits - 1) - 1 if extra and args.dense_bits and i == nt - 1 else qmax
                 parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qm))
-            enc = list(model.encoder.parameters())
+            tabs = raw_tables(model)
             fwd = torch.compile(model) if args.compile else model
             best_e = None  # errors are now counted on the quantized model
             print(f"step {step}: training through int{args.qat_bits} fake quantization", flush=True)
         idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
         loss = F.cross_entropy(fwd(x[idx]), y[idx])
         if args.l1 > 0:
-            loss = loss + args.l1 * sum(p.abs().mean() for p in (enc[:-1] if extra else enc))
+            loss = loss + args.l1 * sum(p.abs().mean() for p in (tabs[:-1] if extra else tabs))
         if extra and (args.tv > 0 or args.l1_dense > 0):
             g = model.encoder.tables[-1]  # current values: the fake-quantized ones once --qat-from is on
             g = g / g.detach().abs().amax(0).clamp_min(1e-12)
