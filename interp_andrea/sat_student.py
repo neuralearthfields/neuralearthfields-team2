@@ -57,6 +57,8 @@ def parse():
     ap.add_argument("--half", action="store_true", help="store the grid tables as float16 in the ONNX (half the file)")
     ap.add_argument("--int8", action="store_true", help="store the grid tables as int8 in the ONNX (a quarter of the file)")
     ap.add_argument("--sparse", action="store_true", help="sparse table gradients and SparseAdam: for very large tables")
+    ap.add_argument("--lean", action="store_true", help="write no model.pt and keep only submission.zip of the export "
+                    "(big models: the home quota on MARVIN is 100 GB)")
     ap.add_argument("--zip-level", type=int, default=1)
     return ap.parse_args()
 
@@ -175,7 +177,8 @@ def main():
                         "sec": round(time.time() - t0, 1)})
             model.train()
             print(log[-1], flush=True)
-    torch.save(model.state_dict(), out / "model.pt")
+    if not args.lean:
+        torch.save(model.state_dict(), out / "model.pt")
     model.eval()
     acc5 = accuracy(model, x5.to(dev), y5.to(dev))
     metrics = {
@@ -188,6 +191,8 @@ def main():
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     if not args.no_export:
         metrics.update(export(model, out, args.half, args.zip_level, xv, int8=args.int8, labels=yv))
+        if args.lean:
+            (out / "model.onnx").unlink()  # submission.zip holds it
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     print(json.dumps({k_: v for k_, v in metrics.items() if k_ != "log"}, indent=2))
 
