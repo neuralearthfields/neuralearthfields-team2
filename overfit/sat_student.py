@@ -31,6 +31,7 @@ def parse():
     ap = argparse.ArgumentParser()
     ap.add_argument("--teacher", required=True, help="teacher run out dir (for its seed and held-out share)")
     ap.add_argument("--nside", type=int, default=6520)
+    ap.add_argument("--tag", default="", help="label set from overfit.sat_label --tag (empty = the first set)")
     ap.add_argument("--encoder", default="hashgrid")
     ap.add_argument("--width", type=int, default=64)
     ap.add_argument("--depth", type=int, default=2)
@@ -84,7 +85,8 @@ def main():
     ipix5 = hp.ang2pix(args.nside, x5[:, 0].double().numpy(), x5[:, 1].double().numpy(), lonlat=True)
 
     # Teacher labels on the grid; drop the grid points whose true label we train on.
-    parts = sorted((data / "aef").glob(f"grid_{args.nside}_part*.npz"))
+    parts = sorted((data / "aef").glob(f"grid_{args.nside}_{args.tag + '_' if args.tag else ''}part*.npz"))
+    assert parts, "no label files for this nside and tag"
     z = [np.load(p) for p in parts]
     ipix = np.concatenate([q["ipix"] for q in z]).astype(np.int64)
     lab = np.concatenate([q["label"] for q in z])

@@ -18,14 +18,16 @@ import numpy as np
 import torch
 
 from overfit import sat_sample
-from overfit.sat_teacher import Teacher
+from overfit.models import build
+from overfit.sat_teacher import from_checkpoint, probs
 
 
 def main():
     import healpy as hp
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--teacher", required=True, help="run out dir with teacher.pt")
+    ap.add_argument("--teacher", required=True, nargs="+", help="run out dir(s) with teacher.pt; several = average their probabilities")
+    ap.add_argument("--tag", default="", help="name for this label set: files are grid_<nside>_<tag>_part...; empty = the first set (grid_<nside>_part...)")
     ap.add_argument("--nside", type=int, default=6520)
     ap.add_argument("--year", type=int, default=2021)
     ap.add_argument("--chunk", type=int, default=3_000_000)
@@ -41,13 +43,18 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    ck = torch.load(Path(args.teacher).expanduser() / "teacher.pt", map_location=dev)
-    a = ck["args"]
-    model = Teacher(a["pools"], not a["no_coords"], not a["no_emb"], a["width"], a["depth"], seed=a["seed"],
-                    dropout=a.get("dropout", 0.0)).to(dev)
-    model.load_state_dict(ck["state"])
-    model.eval()
-    roots = [sat_sample.root_of(data, key) for key in (a.get("sets") or [f"L{a['level']}"])]
+    teachers = [from_checkpoint(t, dev) for t in args.teacher]
+    sets = [a.get("sets") or [f"L{a['level']}"] for _, a in teachers]
+    keys = list(dict.fromkeys(k for s in sets for k in s))
+    roots = {key: sat_sample.root_of(data, key) for key in keys}
+    prior = None
+    pdirs = {a.get("prior") for _, a in teachers} - {None}
+    if pdirs:  # the label-vote model trained on all folds gives the 11 extra inputs
+        assert len(pdirs) == 1, pdirs
+        pd = Path(pdirs.pop()).expanduser() / "all"
+        prior = build(argparse.Namespace(**json.loads((pd / "metrics.json").read_text())["model_args"])).to(dev)
+        prior.load_state_dict(torch.load(pd / "model.pt", map_location=dev))
+        prior.eval()
 
     # RING order: pixel index grows from north to south, so an index range is a latitude band.
     first = int(hp.ang2pix(args.nside, 0.0, args.lat_max, lonlat=True))
@@ -63,17 +70,18 @@ def main():
         ipix = np.arange(s, min(s + args.chunk, last), dtype=np.int64)
         lon, lat = hp.pix2ang(args.nside, ipix, lonlat=True)
         lon = np.where(lon > 180, lon - 360, lon)
-        fv = [sat_sample.features(lon, lat, r, args.workers, log=lambda *x, **y: None, passes=1) for r in roots]
-        feat, valid = np.concatenate([f for f, _ in fv], axis=1), np.all([v for _, v in fv], axis=0)
+        fv = {key: sat_sample.features(lon, lat, r, args.workers, log=lambda *x, **y: None, passes=1) for key, r in roots.items()}
+        valid = np.all([v for _, v in fv.values()], axis=0)
         idx = np.nonzero(valid)[0]
         if len(idx):
             with torch.inference_mode():
-                f = torch.from_numpy(feat[idx]).to(dev)
+                ft = {key: torch.from_numpy(f[idx]).to(dev) for key, (f, _) in fv.items()}
                 c = torch.from_numpy(np.column_stack((lon[idx], lat[idx])).astype("float32")).to(dev)
-                p = torch.cat([model(f[i:i + 2**17], torch.ones(len(f[i:i + 2**17]), dtype=torch.bool, device=dev),
-                                     c[i:i + 2**17]).softmax(1) for i in range(0, len(f), 2**17)])
-                conf, lab = p.max(1)
-            ipix_all.append(ipix[idx].astype(np.uint32))
+                ok = torch.ones(len(c), dtype=torch.bool, device=dev)
+                e = None if prior is None else torch.cat([prior(q).log_softmax(1) for q in c.split(2**18)])
+                p = sum(probs(m, torch.cat([ft[key] for key in s], dim=1), ok, c, e) for (m, _), s in zip(teachers, sets))
+                conf, lab = (p / len(teachers)).max(1)
+            ipix_all.append(ipix[idx].astype(np.uint32 if args.nside < 18000 else np.int64))
             label_all.append(lab.cpu().numpy().astype(np.uint8))
             conf_all.append((conf * 255).round().cpu().numpy().astype(np.uint8))
         n = sum(len(x) for x in ipix_all)
@@ -82,7 +90,7 @@ def main():
     ipix = np.concatenate(ipix_all) if ipix_all else np.zeros(0, np.uint32)
     label = np.concatenate(label_all) if label_all else np.zeros(0, np.uint8)
     conf = np.concatenate(conf_all) if conf_all else np.zeros(0, np.uint8)
-    dst = data / "aef" / f"grid_{args.nside}_part{args.part}of{args.parts}.npz"
+    dst = data / "aef" / f"grid_{args.nside}_{args.tag + '_' if args.tag else ''}part{args.part}of{args.parts}.npz"
     np.savez(dst, ipix=ipix, label=label, conf=conf)
     metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args), "labelled_points": int(len(ipix)),
                "class_counts": np.bincount(label, minlength=11).tolist(), "mean_conf": float(conf.mean() / 255) if len(conf) else None,
