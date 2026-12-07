@@ -57,14 +57,13 @@ class HashGrid(nn.Module):
             x0, y0 = x.floor(), y.floor()
             fx, fy = (x - x0)[:, None], (y - y0)[:, None]
             xi, yi = x0.long(), y0.long().clamp(0, r - 1)
-            f = 0
-            for dx, dy, w in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)),
-                              (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
-                cx = (xi + dx) % (2 * r)
-                cy = yi + dy
-                idx = cy * (2 * r) + cx if dense else (cx * PRIMES[0] + cy * PRIMES[1]) % size
-                f = f + w * table[idx]
-            out.append(f)
+            # One Gather per level (separate indexing makes the exporter copy the table 4 times).
+            cx = (torch.stack((xi, xi + 1, xi, xi + 1), dim=1)) % (2 * r)
+            cy = torch.stack((yi, yi, yi + 1, yi + 1), dim=1)
+            idx = cy * (2 * r) + cx if dense else (cx * PRIMES[0] + cy * PRIMES[1]) % size
+            w = torch.cat(((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy), dim=1)
+            f = torch.nn.functional.embedding(idx, table)  # [N, 4, F]
+            out.append((w[:, :, None] * f).sum(1))
         return torch.cat(out, dim=1)
 
 

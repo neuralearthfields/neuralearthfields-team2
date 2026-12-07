@@ -12,6 +12,7 @@ import time
 import zipfile
 from pathlib import Path
 
+import onnx
 import torch
 import torch.nn.functional as F
 
@@ -35,11 +36,26 @@ def parse():
     ap.add_argument("--batch", type=int, default=65536)
     ap.add_argument("--lr", type=float, default=1e-3, help="MLP learning rate")
     ap.add_argument("--lr-enc", type=float, default=1e-2, help="encoder (grid) learning rate")
-    ap.add_argument("--eval-every", type=int, default=2000)
+    ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--no-stop-at-zero", action="store_true", help="keep training after E = 0")
+    ap.add_argument("--compile", action="store_true", help="torch.compile the training step")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
+
+
+def strip(path):
+    """Drop node metadata (stack traces), doc strings and value_info: they only add bytes."""
+    m = onnx.load(path)
+    for n in m.graph.node:
+        del n.metadata_props[:]
+        n.doc_string = ""
+    del m.graph.value_info[:]
+    del m.metadata_props[:]
+    m.doc_string = m.graph.doc_string = ""
+    onnx.checker.check_model(m)
+    onnx.save(m, path)
 
 
 @torch.inference_mode()
@@ -71,10 +87,11 @@ def main():
     params = sum(p.numel() for p in model.parameters()) + sum(b.numel() for b in model.buffers())
     print(f"{params:,} stored values", flush=True)
 
+    fwd = torch.compile(model) if args.compile else model
     best_e, log, t0 = None, [], time.time()
     for step in range(1, args.steps + 1):
         idx = torch.randint(0, len(y), (args.batch,), device=dev)
-        loss = F.cross_entropy(model(x[idx]), y[idx])
+        loss = F.cross_entropy(fwd(x[idx]), y[idx])
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
@@ -88,6 +105,8 @@ def main():
             if best_e is None or e < best_e:
                 best_e = e
                 torch.save(model.state_dict(), out / "model.pt")
+            if e == 0 and not args.no_stop_at_zero:
+                break
 
     model.load_state_dict(torch.load(out / "model.pt"))
     model.eval()
@@ -100,6 +119,7 @@ def main():
         dynamic_shapes=({0: torch.export.Dim("batch", min=1)},), dynamo=True,
     ).save(out / "model.onnx")
     (out / "model.onnx.data").unlink(missing_ok=True)
+    strip(out / "model.onnx")
     with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.write(out / "model.onnx", arcname="model.onnx")
 
