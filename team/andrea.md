@@ -10,7 +10,7 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 | --- | --- | --- | --- | --- |
 | Exit ticket: first submission on the leaderboard | — | — | Any valid ONNX scored for team T2 by ~19:00, 7 Dec | Not started. Blocked on the team assignment on the Space |
 | Check the local scorer on real data: download the 5 km parquet and test file to `data/`, run `uv run python scripts/score.py selfcheck`; check `pyarrow` in the MARVIN env | Agent | `scripts/score.py` | selfcheck PASS (E = 3,726,802, test acc ≈ 0.333) | Built 7 Dec, tested on synthetic data only |
-| Run the official starter baseline, export, validate | — | — | First run here, ONNX passes `submit.py check` | Not started |
+| Run the official starter baseline, export, validate (exit ticket) | Claude | `overfit/baseline.py` | Run done, ONNX passes `submit.py check` | Running. Data on MARVIN `~/nef/data` (17:50) |
 | Ask the organizers the remaining open questions (hash grids, P definition, where the commit hash goes) | Andrea | docs/challenge.md | Answers recorded with dates | Open |
 
 ## Runs
