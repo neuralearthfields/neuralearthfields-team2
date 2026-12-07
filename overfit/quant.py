@@ -162,7 +162,9 @@ def main():
         masks.append(mask)
         parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmaxes[i], mask))
     assert not (args.mlp_half and args.mlp_bits), "--mlp-half or --mlp-bits, not both"
-    linears = [(i, m) for i, m in enumerate(model.head) if isinstance(m, nn.Linear)]
+    linears = [(f"head.{i}", m) for i, m in enumerate(model.head) if isinstance(m, nn.Linear)]
+    if getattr(model, "prior", None) is not None:
+        linears += [(f"prior.{i}", m) for i, m in enumerate(model.prior) if isinstance(m, nn.Linear)]
     halves = [m for _, m in linears] if args.mlp_half else []
     for m in halves:
         parametrize.register_parametrization(m, "weight", FakeHalf())
@@ -176,7 +178,7 @@ def main():
     if e > 0 and args.qat_steps > 0:
         enc = list(model.encoder.parameters())
         opt = torch.optim.Adam(
-            [{"params": enc, "lr": args.lr_enc}, {"params": model.head.parameters(), "lr": args.lr}],
+            [{"params": enc, "lr": args.lr_enc}, {"params": [p for n, p in model.named_parameters() if not n.startswith("encoder.")], "lr": args.lr}],
             betas=(0.9, 0.99), eps=1e-15,
         )
         _, pool = errors_and_pool(model, x, y, args.hard_margin)
@@ -222,7 +224,7 @@ def main():
             parametrize.remove_parametrizations(m, "weight", leave_parametrized=False)
             q, s = quantize(m.weight, mlp_qmax)
             m.weight.copy_(q * s)
-            qtables[f"head.{i}.weight"] = (q, s)
+            qtables[f"{i}.weight"] = (q, s)
     assert errors(model, x, y) == e
     test_acc = 1 - errors(model, tx, ty) / len(ty)
     torch.save(model.state_dict(), out / "model_q.pt")
@@ -236,7 +238,7 @@ def main():
     strip(out / "model.onnx")
     to_int8_onnx(out / "model.onnx", qtables)
     if args.mlp_half:
-        half_onnx(out / "model.onnx", [f"head.{i}.weight" for i, m in enumerate(model.head) if isinstance(m, nn.Linear)])
+        half_onnx(out / "model.onnx", [f"{n}.weight" for n, _ in linears])
     with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.write(out / "model.onnx", arcname="model.onnx")
 

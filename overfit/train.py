@@ -63,6 +63,10 @@ def parse():
     ap.add_argument("--l1-dense", type=float, default=0.0, help="L1 weight on the dense level, in units of the column maximum")
     ap.add_argument("--gate", action="store_true",
                     help="scale the hashed levels' features by a gate in (0, 1) computed from the never-hashed levels")
+    ap.add_argument("--prior-levels", type=int, default=0,
+                    help="a small extra head on the first K levels gives a coarse guess; the main head's output is added to it (ideas O17); 0 = off")
+    ap.add_argument("--prior-gate", action="store_true", help="scale the main head's output by a gate in (0, 1) computed from the first K levels")
+    ap.add_argument("--aux", type=float, default=0.0, help="weight of the cross-entropy of the coarse guess alone (on the random part of the batch)")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -142,7 +146,7 @@ def main():
     enc = [p for p in model.encoder.parameters()]
     tabs = raw_tables(model)
     opt = torch.optim.Adam(
-        [{"params": enc, "lr": args.lr_enc}, {"params": model.head.parameters(), "lr": args.lr}],
+        [{"params": enc, "lr": args.lr_enc}, {"params": [p for n, p in model.named_parameters() if not n.startswith("encoder.")], "lr": args.lr}],
         betas=(0.9, 0.99), eps=1e-15,
     )
     warm = min(500, args.steps // 10)
@@ -178,7 +182,12 @@ def main():
             best_e = None  # errors are now counted on the quantized model
             print(f"step {step}: training through int{args.qat_bits} fake quantization", flush=True)
         idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
-        loss = F.cross_entropy(fwd(x[idx]), y[idx])
+        if args.aux > 0 and args.prior_levels:
+            lg, coarse = fwd(x[idx], True)
+            n_rand = len(idx) - (int(args.batch * args.hard_frac) if pool is not None and len(pool) else 0)
+            loss = F.cross_entropy(lg, y[idx]) + args.aux * F.cross_entropy(coarse[:n_rand], y[idx[:n_rand]])
+        else:
+            loss = F.cross_entropy(fwd(x[idx]), y[idx])
         if args.l1 > 0:
             loss = loss + args.l1 * sum(p.abs().mean() for p in (tabs[:-1] if extra else tabs))
         if extra and (args.tv > 0 or args.l1_dense > 0):

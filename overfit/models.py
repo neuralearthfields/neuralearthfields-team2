@@ -113,13 +113,31 @@ def mlp(d_in, width, depth, d_out=11):
 
 
 class Net(nn.Module):
-    def __init__(self, encoder, width, depth):
+    """logits = head(all features); with prior_levels (ideas O17): prior(first levels' features) + [gate *] head(all)."""
+
+    def __init__(self, encoder, width, depth, prior_levels=0, prior_gate=False):
         super().__init__()
         self.encoder = encoder
         self.head = mlp(encoder.out_dim, width, depth)
+        self.prior = self.pgate = None
+        if prior_levels:
+            self.n_prior = sum(t.shape[1] for t in list(encoder.tables)[:prior_levels])
+            self.prior = mlp(self.n_prior, width, 1)
+            if prior_gate:
+                self.pgate = nn.Linear(self.n_prior, 1)
+                nn.init.zeros_(self.pgate.weight)
+                nn.init.constant_(self.pgate.bias, 3.0)
 
-    def forward(self, coords):
-        return self.head(self.encoder(coords))
+    def forward(self, coords, aux=False):
+        f = self.encoder(coords)
+        out = self.head(f)
+        if self.prior is None:
+            return (out, None) if aux else out
+        fc = f[:, : self.n_prior]
+        c = self.prior(fc)
+        if self.pgate is not None:
+            out = out * torch.sigmoid(self.pgate(fc))
+        return (c + out, c) if aux else c + out
 
 
 def build(args):
@@ -131,4 +149,4 @@ def build(args):
                        getattr(args, "table_size", 0))
     else:
         raise ValueError(args.encoder)
-    return Net(enc, args.width, args.depth)
+    return Net(enc, args.width, args.depth, getattr(args, "prior_levels", 0), getattr(args, "prior_gate", False))
