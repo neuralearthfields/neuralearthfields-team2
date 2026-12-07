@@ -36,7 +36,7 @@ class HashGrid(nn.Module):
     Level l has `2r x r` cells (lon wraps). Levels with more than 2^log2t corners are hashed.
     """
 
-    def __init__(self, levels=16, feats=2, log2t=19, base=8, finest=4096):
+    def __init__(self, levels=16, feats=2, log2t=19, base=8, finest=4096, dense_res=0, dense_feats=4):
         super().__init__()
         t = 2**log2t
         growth = math.exp((math.log(finest) - math.log(base)) / max(levels - 1, 1))
@@ -47,6 +47,29 @@ class HashGrid(nn.Module):
             nn.Parameter(torch.empty(s, feats).uniform_(-1e-4, 1e-4)) for s in self.size
         )
         self.out_dim = levels * feats
+        self.extra = 0  # number of trailing extra levels (below)
+        if dense_res:
+            # One more level that is never hashed (ideas O14), stored in raster order and started at 0:
+            # entries no training point uses stay exactly 0, and smooth areas give runs that deflate well.
+            self.res.append(dense_res)
+            self.size.append(2 * dense_res * (dense_res + 1))
+            self.dense.append(True)
+            self.tables.append(nn.Parameter(torch.zeros(self.size[-1], dense_feats)))
+            self.out_dim += dense_feats
+            self.extra = 1
+
+    @torch.no_grad()
+    def touched(self, coords, level=-1, chunk=2**20):
+        """Bool mask over the entries of dense level `level`: is it a cell corner of any point in coords?"""
+        r = self.res[level]
+        m = torch.zeros(self.size[level], dtype=torch.bool, device=coords.device)
+        for c in coords.split(chunk):
+            x, y = (c[:, 0] + 180) / 360 * (2 * r), (c[:, 1] + 90) / 180 * r
+            xi, yi = x.floor().long(), y.floor().long().clamp(0, r - 1)
+            for dx in (0, 1):
+                for dy in (0, 1):
+                    m[(yi + dy) * (2 * r) + (xi + dx) % (2 * r)] = True
+        return m
 
     def forward(self, coords):
         u = (coords[:, 0] + 180) / 360
@@ -90,7 +113,8 @@ def build(args):
     if args.encoder == "fourier":
         enc = Fourier(args.fourier_n, tuple(args.fourier_scales), args.seed)
     elif args.encoder == "hashgrid":
-        enc = HashGrid(args.levels, args.feats, args.log2t, args.base, args.finest)
+        enc = HashGrid(args.levels, args.feats, args.log2t, args.base, args.finest,
+                       getattr(args, "dense_res", 0), getattr(args, "dense_feats", 4))
     else:
         raise ValueError(args.encoder)
     return Net(enc, args.width, args.depth)

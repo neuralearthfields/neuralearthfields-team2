@@ -53,6 +53,13 @@ def parse():
                     help="from this fraction of --steps on, train through int8 fake quantization of the grid tables; 0 = off")
     ap.add_argument("--qat-bits", type=int, default=8)
     ap.add_argument("--qat-clip", type=float, default=100.0, help="scale from this percentile of |w| per column during --qat-from (export with the same @quant --clip-pct)")
+    ap.add_argument("--dense-res", type=int, default=0,
+                    help="add one never-hashed level with this many lat cells (twice as many in lon), in raster order; 0 = off (ideas O14)")
+    ap.add_argument("--dense-feats", type=int, default=4)
+    ap.add_argument("--dense-bits", type=int, default=0, help="bits of the dense level (--qat-from and @quant); 0 = same as the other tables")
+    ap.add_argument("--tv", type=float, default=0.0,
+                    help="weight on the mean |difference| of east-west neighbours in the dense level, in units of the column maximum (equal neighbours compress)")
+    ap.add_argument("--l1-dense", type=float, default=0.0, help="L1 weight on the dense level, in units of the column maximum")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -132,6 +139,13 @@ def main():
     )
     params = sum(p.numel() for p in model.parameters()) + sum(b.numel() for b in model.buffers())
     print(f"{params:,} stored values", flush=True)
+    extra = getattr(model.encoder, "extra", 0)
+    if extra:
+        dr = model.encoder.res[-1]
+        used = model.encoder.touched(x).view(dr + 1, 2 * dr)
+        pair = (used[:, 1:] & used[:, :-1])[:, :, None]
+        n_pair, n_used = max(int(pair.sum()), 1), max(int(used.sum()), 1)
+        print(f"dense level {dr}: {n_used:,} of {used.numel():,} entries are used by a training point", flush=True)
 
     fwd = torch.compile(model) if args.compile else model
     best_e, log, t0, pool, gave_up = None, [], time.time(), None, False
@@ -143,8 +157,10 @@ def main():
             from overfit.quant import FakeQuant
             Q.CLIP_PCT = args.qat_clip
             qmax = 2 ** (args.qat_bits - 1) - 1
-            for i in range(len(model.encoder.tables)):
-                parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmax))
+            nt = len(model.encoder.tables)
+            for i in range(nt):
+                qm = 2 ** (args.dense_bits - 1) - 1 if extra and args.dense_bits and i == nt - 1 else qmax
+                parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qm))
             enc = list(model.encoder.parameters())
             fwd = torch.compile(model) if args.compile else model
             best_e = None  # errors are now counted on the quantized model
@@ -152,7 +168,15 @@ def main():
         idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
         loss = F.cross_entropy(fwd(x[idx]), y[idx])
         if args.l1 > 0:
-            loss = loss + args.l1 * sum(p.abs().mean() for p in enc)
+            loss = loss + args.l1 * sum(p.abs().mean() for p in (enc[:-1] if extra else enc))
+        if extra and (args.tv > 0 or args.l1_dense > 0):
+            g = model.encoder.tables[-1]  # current values: the fake-quantized ones once --qat-from is on
+            g = g / g.detach().abs().amax(0).clamp_min(1e-12)
+            if args.tv > 0:
+                g3 = g.view(dr + 1, 2 * dr, -1)
+                loss = loss + args.tv * ((g3[:, 1:] - g3[:, :-1]).abs() * pair).sum() / (n_pair * g.shape[1])
+            if args.l1_dense > 0:
+                loss = loss + args.l1_dense * g.abs().sum() / (n_used * g.shape[1])
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()

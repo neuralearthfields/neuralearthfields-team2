@@ -14,6 +14,7 @@ import json
 import os
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +55,31 @@ class FakeQuant(nn.Module):
             w = w * self.mask
         q, s = quantize(w, self.qmax)
         return q * s + (w - w.detach())  # exact int8 values forward, straight-through gradient
+
+
+class FakeHalf(nn.Module):
+    """Weights rounded to float16 in the forward pass, straight-through gradient."""
+
+    def forward(self, w):
+        return w.half().float() + (w - w.detach())
+
+
+def half_onnx(path, names):
+    """Store the named float32 initializers as float16, read back with a Cast (same values)."""
+    m = onnx.load(path)
+    inits = {t.name: t for t in m.graph.initializer}
+    nodes = []
+    for name in names:
+        w = numpy_helper.to_array(inits[name])
+        h = w.astype(np.float16)
+        assert np.array_equal(h.astype(np.float32), w), f"{name}: not exact in float16"
+        m.graph.initializer.remove(inits[name])
+        m.graph.initializer.append(numpy_helper.from_array(h, name + "_h"))
+        nodes.append(helper.make_node("Cast", [name + "_h"], [name], to=onnx.TensorProto.FLOAT))
+    for n in reversed(nodes):
+        m.graph.node.insert(0, n)
+    onnx.checker.check_model(m)
+    onnx.save(m, path)
 
 
 def prune_mask(w, frac):
@@ -103,6 +129,8 @@ def main():
     ap.add_argument("--give-up-errors", type=int, default=100)
     ap.add_argument("--clip-pct", type=float, default=100.0, help="scale from this percentile of |w| per column; 100 = max")
     ap.add_argument("--prune-frac", type=float, default=0.0, help="zero the smallest |w| share of each table, fixed during QAT")
+    ap.add_argument("--dense-bits", type=int, default=-1, help="bits of the extra dense level (train --dense-res); -1 = as trained, 0 = --bits")
+    ap.add_argument("--mlp-half", action="store_true", help="store the MLP weights as float16 (fine-tuned through the rounding)")
     args = ap.parse_args()
     global CLIP_PCT
     CLIP_PCT = args.clip_pct
@@ -122,11 +150,19 @@ def main():
     model.load_state_dict(torch.load(init / "model.pt", map_location=dev))
     model.eval()
     e_fp32 = errors(model, x, y)
+    nt = len(model.encoder.tables)
+    dbits = getattr(targs, "dense_bits", 0) if args.dense_bits < 0 else args.dense_bits
+    qmaxes = [qmax] * nt
+    if getattr(model.encoder, "extra", 0) and dbits:
+        qmaxes[-1] = 2 ** (dbits - 1) - 1
     masks = []
-    for i in range(len(model.encoder.tables)):
+    for i in range(nt):
         mask = prune_mask(model.encoder.tables[i], args.prune_frac)
         masks.append(mask)
-        parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmax, mask))
+        parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmaxes[i], mask))
+    halves = [m for m in model.head if isinstance(m, nn.Linear)] if args.mlp_half else []
+    for m in halves:
+        parametrize.register_parametrization(m, "weight", FakeHalf())
     e_ptq = errors(model, x, y)
     print(f"fp32 E = {e_fp32}, int{args.bits} PTQ E = {e_ptq}", flush=True)
 
@@ -171,9 +207,11 @@ def main():
             t = model.encoder.tables[i]
             if masks[i] is not None:
                 t.mul_(masks[i])
-            q, s = quantize(t, qmax)
+            q, s = quantize(t, qmaxes[i])
             t.copy_(q * s)
             qtables[f"encoder.tables.{i}"] = (q, s)
+        for m in halves:
+            parametrize.remove_parametrizations(m, "weight", leave_parametrized=True)
     assert errors(model, x, y) == e
     test_acc = 1 - errors(model, tx, ty) / len(ty)
     torch.save(model.state_dict(), out / "model_q.pt")
@@ -186,6 +224,8 @@ def main():
     (out / "model.onnx.data").unlink(missing_ok=True)
     strip(out / "model.onnx")
     to_int8_onnx(out / "model.onnx", qtables)
+    if args.mlp_half:
+        half_onnx(out / "model.onnx", [f"head.{i}.weight" for i, m in enumerate(model.head) if isinstance(m, nn.Linear)])
     with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.write(out / "model.onnx", arcname="model.onnx")
 
@@ -194,6 +234,7 @@ def main():
         "run_id": os.environ.get("RUN_ID"), "init": str(init), "args": vars(args), "train_args": vars(targs),
         "zero_frac": float(sum(int((q == 0).sum()) for q, _ in qtables.values()) / sum(q.numel() for q, _ in qtables.values())),
         "errors_fp32": e_fp32, "errors_ptq": e_ptq, "errors_5km": e, "acc_test_2655": test_acc,
+        "table_zlib_kb": [round(len(zlib.compress(q.cpu().to(torch.int8).numpy().tobytes(), 9)) / 1e3, 1) for q, _ in qtables.values()],
         "onnx_mb": (out / "model.onnx").stat().st_size / 1e6, "zip_mb": zip_mb,
         "score_S": zip_mb + e**2, "qat_seconds": round(time.time() - t0, 1), "log": log,
     }
