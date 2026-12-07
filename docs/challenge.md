@@ -19,6 +19,7 @@ Current: official rules from the event slides (7 December 2026) added; evaluator
 2. **Extra remote-sensing data is allowed:** Sentinel-2 and MODIS reflectance, NDVI, AlphaEarth Foundations embeddings, Tessera embeddings. **External land-cover maps and similar label products are prohibited** (so WorldCover itself, at any resolution, is out).
 3. **Use the team's GitHub repository** (ours: `github.com/neuralearthfields/neuralearthfields-team2`, slide 24). Commit regularly and **include the commit hash in each submission**.
 4. **Play fair.** Do not bend the rules or game the leaderboard.
+   - **Organizers to Andrea, in person, 7 Dec ~22:08 (confirmed by Andrea):** making synthetic training labels exactly at the hidden 1 km test coordinates is "a bit borderline". They asked us to sample the synthetic points **randomly inside the patches** instead, or to try other methods. So: pseudo-labels from a satellite teacher are fine, but not placed on the test grid.
 
 Input is coordinates only, so extra data can shape training (inputs to a teacher, extra targets, pretraining) but the submitted ONNX still takes only `coords` (**assumed** from the interface below).
 
