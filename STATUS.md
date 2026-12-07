@@ -36,6 +36,7 @@ Shared code lives in `nef/` (Andrea owns it; both may change it, AGENTS.md secti
 
 | Award | Run ID | Score | Size (P) | ONNX SHA-256 | Submitted? |
 | --- | --- | --- | --- | --- | --- |
+| Most Efficient Overfitter | 1207-1909-af-qat-int8-lowlr-bdx-s0 / T16L16F8 (int8 + QAT, commit 23fe191) | S = 3.617 (E = 0, official evaluator, local) | 3.62 MB | `52db3411d62f4bf4211574e44672076048edde7360529da17597472e9d9eedbb` | No (candidate) |
 | Most Efficient Overfitter | 1207-1900-af-qat-int8-T19L16F2-lowlr-s0 (int8 + QAT, commit 2bd2c2e) | **S = 4.142** (E = 0), leaderboard; interpolator 62.43% | 4.14 MB | `20120011d87be27d19944fbe113e4084e6fe32f5be92d2a78508d87114c6234a` | **Yes**, `t2-m04-2bd2c2e`, 19:10 |
 | Most Efficient Overfitter | 1207-1818-af-qat-int8-sweepa-s0 / T18L16F4 (int8 + QAT, commit 2bd2c2e) | **S = 5.312** (E = 0), leaderboard rank 1 (19:05); interpolator 64.25% | 5.31 MB | `162b8a0d71a3d167527c3b261c65cf4fc8b2eb1a42021010768b605b9b50221a` | **Yes**, `t2-m03-2bd2c2e`, 19:02 |
 | Most Efficient Overfitter | 1207-1815-af-int8-T20-s0 (int8 of hash grid T20, commit fa75c42) | **S = 7.897** (E = 0), leaderboard; interpolator 63.48% | 7.90 MB | `3af13ceecc0f8854e7aa9a6903393bda9a49c8c17ac37d2d8f52844d92d56177` | **Yes**, `t2-m02-fa75c42`, 18:20 |
