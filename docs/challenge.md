@@ -16,7 +16,7 @@ Current: official rules from the event slides (7 December 2026) added; evaluator
 ## Official rules (slides 7 Dec, slide 27, **confirmed**)
 
 1. **Implicit neural model only.** The ONNX must map coordinates to class probabilities. **No decision trees, lookup tables or similar explicit representations.** Andrea confirmed (7 Dec): we cannot use lookup tables. No storing labels or corrections in a table and reading them by index, no nearest-neighbour lookups.
-2. **Extra remote-sensing data is allowed:** Sentinel-2 and MODIS reflectance, NDVI, AlphaEarth Foundations embeddings, Tessera embeddings. **External land-cover maps and similar label products are prohibited** (so WorldCover itself, at any resolution, is out). **Organizers to Andrea, in person (reported by Andrea, 8 Dec ~00:28):** any data may be used as long as it is not WorldCover data. So data outside the list (for example elevation) is allowed. Not asked: whether other land-cover maps (Dynamic World, MODIS land cover, …) count as allowed; until Andrea confirms that, treat them as banned, as the slide says.
+2. **Extra remote-sensing data is allowed:** Sentinel-2 and MODIS reflectance, NDVI, AlphaEarth Foundations embeddings, Tessera embeddings. **External land-cover maps and similar label products are prohibited** (so WorldCover itself, at any resolution, is out). **Organizers to Andrea, in person (reported by Andrea, 8 Dec ~00:22):** any data may be used as long as it is not WorldCover data. So data outside the list (for example elevation) is allowed. Not asked: whether other land-cover maps (Dynamic World, MODIS land cover, …) count as allowed; until Andrea confirms that, treat them as banned, as the slide says.
 3. **Use the team's GitHub repository** (ours: `github.com/neuralearthfields/neuralearthfields-team2`, slide 24). Commit regularly and **include the commit hash in each submission**.
 4. **Play fair.** Do not bend the rules or game the leaderboard.
    - **Organizers to Andrea, in person, 7 Dec ~22:08 (confirmed by Andrea):** making synthetic training labels exactly at the hidden 1 km test coordinates is "a bit borderline". They asked us to sample the synthetic points **randomly inside the patches** instead, or to try other methods. So: pseudo-labels from a satellite teacher are fine, but not placed on the test grid.
@@ -115,7 +115,7 @@ Most important first. Get answers in writing (Slack) and write each one here wit
 
 **Should ask**
 
-5. **External data beyond the list.** Answered for land cover: only Sentinel-2, MODIS, NDVI, AlphaEarth and Tessera are allowed; label products are banned (rule 2). Elevation and other data outside the list: allowed (organizers to Andrea, 8 Dec ~00:28, see rule 2). Still open: other land-cover maps, other pretrained encoders (for example SatCLIP, GeoCLIP).
+5. **External data beyond the list.** Answered for land cover: only Sentinel-2, MODIS, NDVI, AlphaEarth and Tessera are allowed; label products are banned (rule 2). Elevation and other data outside the list: allowed (organizers to Andrea, 8 Dec ~00:22, see rule 2). Still open: other land-cover maps, other pretrained encoders (for example SatCLIP, GeoCLIP).
 6. **Old code and compute.** Is code or tooling written before 7 December allowed? Is personal compute allowed during the event?
 7. **Limits.** Will the CPU-time limit (600 s, 1 thread) and onnxruntime 1.22 stay fixed until the deadline?
 8. **Hand-over.** Cutoff answered (09:00, 8 Dec). Still open: where the commit hash goes in a submission (name field?).
