@@ -74,6 +74,8 @@ Done once per PC, by the person, with their agent's help. Tested on Andrea's Mac
 
 **Memory is the limit with 8 GPU jobs** (confirmed 8 Dec 00:10: a 100 GB job waited with reason `Resources` while a GPU was free; the node has 500 GB, about 488 GB usable). Book what the job uses, not more: `sstat -j <job>.batch --format=MaxRSS` on a running job shows it. `interp_andrea.sat_student` holds about 9 bytes per labelled point in RAM (measured: 26 GB for two label sets, 47 GB for four with `--gpu-points`), so `-m 40` to `-m 60` is enough.
 
+**`$DATA_DIR` (`~/nef/data`) is in the home folder (100 GB quota).** Only `~/nef/data/aef` and `~/nef/data/dem` are links to the workspace (confirmed 8 Dec 00:30: a download to a new `~/nef/data/dem` filled 14 GB of home in two minutes). Before a job writes a new data folder: `mkdir -p $(ws_find nef)/<name> && ln -s $(ws_find nef)/<name> ~/nef/data/<name>` (through `scripts/marvin.sh exec`). Big checkpoints of finished runs can move to `<workspace>/runs_big/<run>/` with a link left in the run folder (done for two 7.7 GB `model.pt` files).
+
 **Packing small jobs.** These models are small. One A40 can usually train several at once. Before launching many 1-GPU jobs, check whether several processes per GPU is faster.
 
 ## Other compute
