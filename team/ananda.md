@@ -15,7 +15,7 @@ One row per run: add it when you launch, update it when the job ends. Say which 
 
 | Run ID | Idea | Commit / config / seed | Where / job ID | E (5 km) | Size MB | Held-out acc. (set) | Artifact + SHA-256 | State and takeaway |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1208-0208-ak-b4rc-resirenavg-j6-s0 | B4-RC (rank 2): Fourier bands + Climplicit ReSIREN 1024 x 12, jitter 6 km | `interp/b1_hash.py --model fourier --mlp resiren_avg --width 1024 --depth 12 --lr 5e-4 --jitter-km 6 --min-fit 0 --steps 30000 --eval-every 500 --patience 6` | job 29547384 | | | | | Running |
+| 1208-0208-ak-b4rc-resirenavg-j6-s0 | B4-RC (rank 2): Fourier bands + Climplicit ReSIREN 1024 x 12, jitter 6 km | `interp/b1_hash.py --model fourier --mlp resiren_avg --width 1024 --depth 12 --lr 5e-4 --jitter-km 6 --min-fit 0 --steps 30000 --eval-every 500 --patience 6` | job 29547384 | — | — | step 1,000: val5 0.7116, test 0.714 | — | **Cancelled** (Ananda's go): ~1,000 steps per 10 min (full run 4-5 h), and ~4-5x B4's CPU cost, too slow for the ensemble's 600 s budget |
 | 1208-0211-ak-b1jit-f10-j6-s2 | Ensemble pool: hash 10 km + jitter 6 km, seed 2 | as seed 1, `--seed 2` | job 29547406 | | | | | Running |
 | (queued) all-f10-j6-s0, all-f10-j6-s1, all-f20-j6-s0 | Final ensemble members retrained on **all** 5.5 M points (no val5), stopped at each run's val5-best step (13000 / 15500 / 12500) | `interp/b1_hash.py --val-frac 0 --stop-at <step> --jitter-km 6 ...` | queued | | | | | Queued |
 | 1208-0209-ak-allpts-smoke-s0 | Smoke test of all-points training (`--val-frac 0 --stop-at 20`), CPU node | intelsr_devel, job 29547387 | — | — | — | — | — | Done: works |
