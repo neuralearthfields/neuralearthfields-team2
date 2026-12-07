@@ -24,7 +24,7 @@ from overfit.models import unit_xyz
 
 
 class Teacher(nn.Module):
-    def __init__(self, pools=(0, 1, 2), coords=True, emb=True, width=1024, depth=4, n_freq=96, seed=0):
+    def __init__(self, pools=(0, 1, 2), coords=True, emb=True, width=1024, depth=4, n_freq=96, seed=0, dropout=0.0):
         super().__init__()
         self.pools, self.coords, self.emb = tuple(pools), coords, emb
         g = torch.Generator().manual_seed(seed)
@@ -33,7 +33,7 @@ class Teacher(nn.Module):
         d = (64 * len(self.pools) + 1 if emb else 0) + (3 + 2 * n_freq if coords else 0)
         layers = []
         for _ in range(depth):
-            layers += [nn.Linear(d, width), nn.ReLU()]
+            layers += [nn.Linear(d, width), nn.ReLU()] + ([nn.Dropout(dropout)] if dropout > 0 else [])
             d = width
         self.net = nn.Sequential(*layers, nn.Linear(d, 11))
 
@@ -68,6 +68,8 @@ def main():
     ap.add_argument("--batch", type=int, default=16384)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--wd", type=float, default=1e-4)
+    ap.add_argument("--dropout", type=float, default=0.0)
+    ap.add_argument("--label-smoothing", type=float, default=0.0)
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--val-frac", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0)
@@ -91,7 +93,7 @@ def main():
     va, tr = perm[:n_val], perm[n_val:]
     print(f"train {len(tr):,} val {len(va):,}; data coverage train {v.float().mean():.4f} test {tv.float().mean():.4f}", flush=True)
 
-    model = Teacher(args.pools, not args.no_coords, not args.no_emb, args.width, args.depth, seed=args.seed).to(dev)
+    model = Teacher(args.pools, not args.no_coords, not args.no_emb, args.width, args.depth, seed=args.seed, dropout=args.dropout).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
     warm = 500
     sched = torch.optim.lr_scheduler.LambdaLR(
@@ -99,7 +101,7 @@ def main():
     best, log, t0 = 0.0, [], time.time()
     for step in range(1, args.steps + 1):
         i = tr[torch.randint(0, len(tr), (args.batch,), device=dev)]
-        loss = F.cross_entropy(model(f[i], v[i], x[i]), y[i])
+        loss = F.cross_entropy(model(f[i], v[i], x[i]), y[i], label_smoothing=args.label_smoothing)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()

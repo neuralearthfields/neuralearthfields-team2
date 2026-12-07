@@ -43,7 +43,8 @@ def main():
 
     ck = torch.load(Path(args.teacher).expanduser() / "teacher.pt", map_location=dev)
     a = ck["args"]
-    model = Teacher(a["pools"], not a["no_coords"], not a["no_emb"], a["width"], a["depth"], seed=a["seed"]).to(dev)
+    model = Teacher(a["pools"], not a["no_coords"], not a["no_emb"], a["width"], a["depth"], seed=a["seed"],
+                    dropout=a.get("dropout", 0.0)).to(dev)
     model.load_state_dict(ck["state"])
     model.eval()
     root = data / "aef" / f"{args.year}_L{a['level']}"
