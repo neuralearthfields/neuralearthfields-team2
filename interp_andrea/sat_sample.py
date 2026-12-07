@@ -84,7 +84,8 @@ def _at(a, row, col, pools=POOLS):
 
 
 def _zone(job):
-    """job = (zone, lon, lat, part, parts): this zone's files part::parts. Returns (feat float16 [n, DIM], valid bool [n])."""
+    """job = (zone, lon, lat, part, parts): this zone's files part::parts.
+    Returns (index of the points with data, their feat float16 [m, DIM]): only those rows travel back."""
     from rasterio.warp import transform
 
     zone, lon, lat, part, parts = job
@@ -92,7 +93,7 @@ def _zone(job):
     feat, valid = np.zeros((n, DIM), np.float16), np.zeros(n, bool)
     files = _META.get(zone, [])[part::parts]
     if not files or n == 0:
-        return feat, valid
+        return np.zeros(0, np.int64), feat[:0]
     e, nn = transform("EPSG:4326", files[0]["crs"], lon.tolist(), lat.tolist())
     e, nn = np.asarray(e), np.asarray(nn)
     for m in files:
@@ -107,7 +108,8 @@ def _zone(job):
             f, good = _at(a, row[j], col[j])
             feat[j[good]] = f[good]
             valid[j[good]] = True
-    return feat, valid
+    hit = np.nonzero(valid)[0]
+    return hit, feat[hit]
 
 
 def zone_of(lon, lat, shift=0, flip=False):
@@ -133,9 +135,9 @@ def features(lon, lat, root, workers=32, log=print, passes=4):
             parts = 6  # split each zone's files over several workers: zones are few and uneven
             jobs = [(z, lon[g], lat[g], k, parts) for z, g in zip(names, groups) for k in range(parts)]
             owner = [g for g in groups for _ in range(parts)]
-            for g, (f, v) in zip(owner, pool.imap(_zone, jobs)):
-                feat[g[v]] = f[v]
-                valid[g[v]] = True
+            for g, (hit, f) in zip(owner, pool.imap(_zone, jobs)):
+                feat[g[hit]] = f
+                valid[g[hit]] = True
             log(f"pass shift {shift} flip {flip}: {valid.mean():.4f} of points have data", flush=True)
     return feat, valid
 

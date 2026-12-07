@@ -89,10 +89,15 @@ def main():
     for q in parts:
         z = np.load(q)
         ok = slice(None, None, step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
-        xs.append(torch.from_numpy(np.column_stack((z["lon"][ok], z["lat"][ok]))).to(dev))
-        ys.append(torch.from_numpy(z["label"][ok]).to(dev))
-    xg, yg = torch.cat(xs), torch.cat(ys)  # labels stay uint8 on the GPU
-    del xs, ys
+        xs.append(np.column_stack((z["lon"][ok], z["lat"][ok])))
+        ys.append(z["label"][ok])
+    n_g = sum(len(y) for y in ys)
+    xg, yg = torch.empty((n_g, 2), device=dev), torch.empty(n_g, dtype=torch.uint8, device=dev)  # labels stay uint8
+    at = 0
+    while xs:  # copy part by part: never two full copies in memory
+        x_, y_ = xs.pop(0), ys.pop(0)
+        xg[at:at + len(y_)], yg[at:at + len(y_)] = torch.from_numpy(x_).to(dev), torch.from_numpy(y_).to(dev)
+        at += len(y_)
     hold = torch.arange(0, len(yg), 1024, device=dev)
     xt, yt = x5[tr].to(dev), y5[tr].to(dev)
     xv, yv = x5[va].to(dev), y5[va].to(dev)
