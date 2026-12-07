@@ -8,6 +8,7 @@ import argparse
 import copy
 import json
 import os
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -41,6 +42,13 @@ def parse():
     ap.add_argument("--no-stop-at-zero", action="store_true", help="keep training after E = 0")
     ap.add_argument("--compile", action="store_true", help="torch.compile the training step")
     ap.add_argument("--l1", type=float, default=0.0, help="L1 weight on encoder tables (sparser, better-compressing grid)")
+    ap.add_argument("--hard-frac", type=float, default=0.0,
+                    help="share of each batch drawn from hard points (wrong or margin < --hard-margin); 0 = off")
+    ap.add_argument("--hard-margin", type=float, default=2.0, help="logit margin below which a point counts as hard")
+    ap.add_argument("--hard-below", type=int, default=100000, help="use hard batches only once errors are below this")
+    ap.add_argument("--hard-eval-every", type=int, default=250, help="eval (and refresh the hard pool) this often once hard batches are on")
+    ap.add_argument("--give-up-at", type=float, default=0.5, help="fraction of --steps at which --give-up-errors is checked")
+    ap.add_argument("--give-up-errors", type=int, default=0, help="stop (exit 3, no export) if errors are still above this; 0 = off")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -62,6 +70,28 @@ def strip(path):
 @torch.inference_mode()
 def errors(model, x, y, chunk=2**18):
     return sum(int((model(a).argmax(1) != b).sum()) for a, b in zip(x.split(chunk), y.split(chunk)))
+
+
+@torch.inference_mode()
+def errors_and_pool(model, x, y, margin, chunk=2**18):
+    """Error count and the indices of hard points: wrong, or right by a logit margin below `margin`."""
+    e, pool = 0, []
+    for i in range(0, len(y), chunk):
+        lg, t = model(x[i:i + chunk]), y[i:i + chunk]
+        e += int((lg.argmax(1) != t).sum())
+        true = lg.gather(1, t[:, None])[:, 0]
+        other = lg.scatter(1, t[:, None], float("-inf")).amax(1)
+        pool.append(torch.nonzero(true - other < margin)[:, 0] + i)
+    return e, torch.cat(pool)
+
+
+def batch_idx(n, batch, pool, frac, dev):
+    """Random indices, with a share `frac` drawn from the hard pool (if any)."""
+    k = int(batch * frac) if pool is not None and len(pool) else 0
+    idx = torch.randint(0, n, (batch - k,), device=dev)
+    if k:
+        idx = torch.cat((idx, pool[torch.randint(0, len(pool), (k,), device=dev)]))
+    return idx
 
 
 def main():
@@ -89,9 +119,10 @@ def main():
     print(f"{params:,} stored values", flush=True)
 
     fwd = torch.compile(model) if args.compile else model
-    best_e, log, t0 = None, [], time.time()
+    best_e, log, t0, pool, gave_up = None, [], time.time(), None, False
+    every = args.eval_every
     for step in range(1, args.steps + 1):
-        idx = torch.randint(0, len(y), (args.batch,), device=dev)
+        idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
         loss = F.cross_entropy(fwd(x[idx]), y[idx])
         if args.l1 > 0:
             loss = loss + args.l1 * sum(p.abs().mean() for p in enc)
@@ -99,17 +130,29 @@ def main():
         loss.backward()
         opt.step()
         sched.step()
-        if step % args.eval_every == 0 or step == args.steps:
+        if step % every == 0 or step == args.steps:
             model.eval()
-            e = errors(model, x, y)
+            e, hard = errors_and_pool(model, x, y, args.hard_margin)
             model.train()
-            log.append({"step": step, "loss": round(loss.item(), 5), "errors": e, "sec": round(time.time() - t0, 1)})
+            if args.hard_frac > 0 and e < args.hard_below:
+                pool, every = hard, args.hard_eval_every
+            log.append({"step": step, "loss": round(loss.item(), 5), "errors": e, "hard": len(hard), "sec": round(time.time() - t0, 1)})
             print(log[-1], flush=True)
             if best_e is None or e < best_e:
                 best_e = e
                 torch.save(model.state_dict(), out / "model.pt")
             if e == 0 and not args.no_stop_at_zero:
                 break
+            if args.give_up_errors and step >= args.give_up_at * args.steps and e > args.give_up_errors:
+                gave_up = True
+                break
+
+    if gave_up:
+        metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "errors_5km": best_e,
+                   "gave_up": True, "train_seconds": round(time.time() - t0, 1), "log": log}
+        (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
+        print(f"gave up at step {step}: {e} errors > {args.give_up_errors}", flush=True)
+        sys.exit(3)
 
     model.load_state_dict(torch.load(out / "model.pt"))
     model.eval()

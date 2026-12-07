@@ -26,7 +26,7 @@ from torch.nn.utils import parametrize
 
 from overfit.baseline import load
 from overfit.models import build
-from overfit.train import errors, strip
+from overfit.train import batch_idx, errors, errors_and_pool, strip
 
 
 def scale_of(w, qmax):
@@ -80,6 +80,11 @@ def main():
     ap.add_argument("--lr-enc", type=float, default=1e-3)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--hard-frac", type=float, default=0.0, help="share of each batch from hard points; 0 = off")
+    ap.add_argument("--hard-margin", type=float, default=2.0)
+    ap.add_argument("--compile", action="store_true", help="torch.compile the QAT step")
+    ap.add_argument("--give-up-step", type=int, default=0, help="at this QAT step, stop if errors > --give-up-errors; 0 = off")
+    ap.add_argument("--give-up-errors", type=int, default=100)
     args = ap.parse_args()
     qmax = 2 ** (args.bits - 1) - 1
 
@@ -109,21 +114,30 @@ def main():
             [{"params": enc, "lr": args.lr_enc}, {"params": model.head.parameters(), "lr": args.lr}],
             betas=(0.9, 0.99), eps=1e-15,
         )
+        _, pool = errors_and_pool(model, x, y, args.hard_margin)
+        best_e, best_state = e, copy.deepcopy(model.state_dict())
+        fwd = torch.compile(model) if args.compile else model
         model.train()
         for step in range(1, args.qat_steps + 1):
-            idx = torch.randint(0, len(y), (args.batch,), device=dev)
-            loss = F.cross_entropy(model(x[idx]), y[idx])
+            idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
+            loss = F.cross_entropy(fwd(x[idx]), y[idx])
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
             if step % args.eval_every == 0:
                 model.eval()
-                e = errors(model, x, y)
+                e, pool = errors_and_pool(model, x, y, args.hard_margin)
                 model.train()
-                log.append({"step": step, "loss": round(loss.item(), 6), "errors": e, "sec": round(time.time() - t0, 1)})
+                log.append({"step": step, "loss": round(loss.item(), 6), "errors": e, "hard": len(pool), "sec": round(time.time() - t0, 1)})
                 print(log[-1], flush=True)
+                if e < best_e:
+                    best_e, best_state = e, copy.deepcopy(model.state_dict())
                 if e == 0:
                     break
+                if args.give_up_step and step >= args.give_up_step and e > args.give_up_errors:
+                    print(f"giving up at step {step}: {e} errors", flush=True)
+                    break
+        model.load_state_dict(best_state)
         model.eval()
         e = errors(model, x, y)
 
