@@ -15,10 +15,10 @@ One row per run: add it when you launch, update it when the job ends. Say which 
 
 | Run ID | Idea | Commit / config / seed | Where / job ID | E (5 km) | Size MB | Held-out acc. (set) | Artifact + SHA-256 | State and takeaway |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1208-0115-ak-b1es-f120-L12-s0 | B1 coarse + early stopping: finest 120 km, 12 levels | uncommitted `interp/b1_hash.py --finest-km 120 --levels 12 --min-fit 0 --steps 30000 --eval-every 500 --patience 6` | job 29546700 | | | | | Running |
+| 1208-0115-ak-b1es-f120-L12-s0 | B1 coarse + early stopping: finest 120 km, 12 levels | uncommitted `interp/b1_hash.py --finest-km 120 --levels 12 --min-fit 0 --steps 30000 --eval-every 500 --patience 6` | job 29546700 | — | 33.5 | best step 13000: val5 **0.720**, test 0.731 (train5 0.748) | `runs/1208-0115-ak-b1es-f120-L12-s0/out/` | Done: early-stopped at step 16000. Plateau ~0.719 val5: fewer levels change nothing |
 | 1208-0115-ak-b1es-f120-L8-s0 | same, 8 levels | same, `--levels 8` | job 29546702 | | | | | Running |
-| 1208-0115-ak-b1es-f120-L6-s0 | same, 6 levels | same, `--levels 6` | job 29546703 | | | | | Running |
-| 1208-0115-ak-b1es-f80-L8-s0 | finest 80 km, 8 levels, early stopping | same, `--finest-km 80 --levels 8` | job 29546704 | | | | | Running |
+| 1208-0115-ak-b1es-f120-L6-s0 | same, 6 levels | same, `--levels 6` | job 29546703 | — | 21.3 | best step 13000: val5 **0.719**, test 0.738 (train5 0.741) | `runs/1208-0115-ak-b1es-f120-L6-s0/out/` | Done: early-stopped at step 16000. Plateau ~0.719 val5: fewer levels change nothing |
+| 1208-0115-ak-b1es-f80-L8-s0 | finest 80 km, 8 levels, early stopping | same, `--finest-km 80 --levels 8` | job 29546704 | — | 38.0 | best step 5500: val5 **0.718**, test 0.731 (train5 0.740) | `runs/1208-0115-ak-b1es-f80-L8-s0/out/` | Done: early-stopped at step 8500. Plateau ~0.719 val5: fewer levels change nothing |
 | 1208-0107-ak-b1opt-f60-s0 | B1 smoother: finest 60 km; select on val5 only | uncommitted `interp/b1_hash.py --finest-km 60 --min-fit 0 --steps 6000 --eval-every 250` | job 29546329 | — | 62.0 | best step 3000: val5 **0.719**, test 0.728; last (6k): val5 0.717 (train5 0.763) | `runs/1208-0107-ak-b1opt-f60-s0/out/` | Done, 6-7 min |
 | 1208-0107-ak-b1opt-f80-s0 | B1 smoother: finest 80 km | same, `--finest-km 80` | job 29546330 | — | 51.2 | best step 6000: val5 **0.721**, test 0.735; last (6k): val5 0.721 (train5 0.751) | `runs/1208-0107-ak-b1opt-f80-s0/out/` | Done, 6-7 min |
 | 1208-0107-ak-b1opt-f120-s0 | B1 smoother: finest 120 km | same, `--finest-km 120` | job 29546331 | — | 33.5 | best step 6000: val5 **0.721**, test 0.742; last (6k): val5 0.721 (train5 0.740) | `runs/1208-0107-ak-b1opt-f120-s0/out/` | Done, 6-7 min |
