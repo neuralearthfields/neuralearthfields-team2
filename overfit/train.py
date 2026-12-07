@@ -47,7 +47,7 @@ def parse():
     ap.add_argument("--hard-margin", type=float, default=2.0, help="logit margin below which a point counts as hard")
     ap.add_argument("--hard-below", type=int, default=100000, help="use hard batches only once errors are below this")
     ap.add_argument("--hard-eval-every", type=int, default=250, help="eval (and refresh the hard pool) this often once hard batches are on")
-    ap.add_argument("--give-up-at", type=float, default=0.5, help="fraction of --steps at which --give-up-errors is checked")
+    ap.add_argument("--give-up-at", type=float, default=0.8, help="fraction of --steps at which --give-up-errors is checked (errors fall late: 0.6 is too early)")
     ap.add_argument("--give-up-errors", type=int, default=0, help="stop (exit 3, no export) if errors are still above this; 0 = off")
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
