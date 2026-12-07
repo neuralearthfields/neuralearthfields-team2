@@ -33,6 +33,7 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 | Config | Values | fp32 E | Quantized result (E, ZIP MB) | Verdict |
 | --- | --- | --- | --- | --- |
 | **T16L14F8** | 4.53 M | 0 | **int8 QAT: 0, 3.153** (seed 1: 0, 3.154) | **Best so far** |
+| T16L16F8 + L1 1e-2 | 5.17 M | 12 | int8 QAT: 0, 3.517 | L1 −3 %; still above T16L14F8 |
 | T16L16F8 | 5.17 M | 0 | int8: 0, 3.617 (seed 1: 3.613; trained past 0: 3.616); finest 16384: 0, 3.957; 7 bit: 35 (hard QAT: 9); 6 bit: 6–8 k; 5 bit: 241 k | int8 works; fewer bits fail |
 | T16L13F8 + L1 1e-2 | 4.17 M | 7 | int8 QAT: 6, 2.909 | Close; needs fp32 E = 0 first (retry without L1 in 1207-2002 queue) |
 | T16L14F8 + L1 1e-2 | 4.53 M | 8 | int8 QAT: 2, 3.110 | L1 costs fp32 errors at this size |
