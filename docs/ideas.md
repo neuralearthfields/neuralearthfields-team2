@@ -25,6 +25,49 @@ One row per approach. States: **proposed**, **running**, **worked**, **failed**.
 | O11 | Late training: weight all loss on points still wrong (hard-example mining, margin loss) | running | Built 7 Dec 19:50: `--hard-frac` in `overfit.train` and `overfit.quant` (share of each batch from points that are wrong or right by a logit margin < 2). Benchmark against plain QAT: run 1207-1954-af-hardqat-s0. | Only argmax matters; gets the last few hundred errors to 0 |
 | O12 | Check single-thread ORT time on 6.5 M points before every upload | proposed | 600 CPU-s limit: a slow model fails |
 
+### Overfitter results by config (Andrea's lane; updated 7 Dec 20:15)
+
+Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` = 2^x table entries per level, y levels, z features per entry; finest resolution 8192 cells (lat) unless noted; MLP 2 × 64; seed 0. "fp32 E" = errors after training. Quantized: tables only (MLP stays fp32), size = deflated ZIP (P). Run IDs and commands: `team/andrea.md`, "Runs". **S = P + E², so only E = 0 counts.**
+
+| Config | Values | fp32 E | Quantized result (E, ZIP MB) | Verdict |
+| --- | --- | --- | --- | --- |
+| **T16L14F8** | 4.53 M | 0 | **int8 QAT: 0, 3.153** (seed 1: 0, 3.154) | **Best so far** |
+| T16L16F8 | 5.17 M | 0 | int8: 0, 3.617 (seed 1: 3.613; trained past 0: 3.616); finest 16384: 0, 3.957; 7 bit: 35; 6 bit: 6–8 k; 5 bit: 241 k | int8 works; fewer bits fail |
+| T16L13F8 + L1 1e-2 | 4.17 M | 7 | int8 QAT: 6, 2.909 | Close; needs fp32 E = 0 first (retry without L1 in 1207-2002 queue) |
+| T16L14F8 + L1 1e-2 | 4.53 M | 8 | int8 QAT: 2, 3.110 | L1 costs fp32 errors at this size |
+| T16L12F8 | 3.90 M | 15 | int8: 2,660, 2.688 | Too small |
+| T16L16F6 | 3.88 M | 92 | int8: 4,251, 2.703 | Too small |
+| T15L16F16 | 5.62 M | 0 | int8 PTQ: 0, 4.079; 6 bit: 456 (plain QAT) / 485 (hard QAT), 3.065 | Bigger file than F8 |
+| T15L16F16 + L1 1e-2 | 5.62 M | 1 | int8 pending | — |
+| T15L20F8 | 3.49 M | 17,967 | — | Fails |
+| T15L16F8 | 2.81 M | 231,046 | — | Fails |
+| T17L16F4 | 4.75 M | 0 | int8: 49 plain QAT, 19 hard QAT, 3.107; trained 45k past 0: 25 / 7, 3.080; 6 bit 145 k; 5 bit 536 k | At the int8 edge: never 0 |
+| T17L12F4 | 3.55 M | 7,567 | — | Fails |
+| T16L20F4 | 3.24 M | 49,784 | — | Fails |
+| T16L16F4 | 2.59 M | 274,723 | — | Fails |
+| T18L16F4 | 8.74 M | 0 | int8 QAT: 0, 5.312; 7 bit: 0, 4.651; 6 bit: 0, 4.010 | Works but larger |
+| T17L16F8 | 9.50 M | 0 | int8: 0, 6.339; 6 bit: 0, 4.788 | Works but larger |
+| T19L16F2 | 8.04 M | 0 | int8 QAT (low LR): 0, 4.142; 6/5/4 bit: 32 k / 316 k / 793 k | 2 features: no low bits |
+| T19L16F2 + L1 1e-2 / 1e-3 | 8.04 M | 9 / 1 | int8 QAT: 0, 3.875 / 0, 3.921 | L1 −6 % ZIP when the grid has slack |
+| T19L16F2 finest 16384 | 8.72 M | 0 | int8 PTQ: 0, 5.107 | Finer grid compresses worse |
+| T19L16F2, MLP 2 × 128 | 8.06 M | 0 | — | Wider MLP: no gain |
+| T19L12F2 | 5.94 M | 698 | — | 12 levels too few |
+| T19L8F2 / T20L8F2 | 3.97 / 7.12 M | 50,992 / 0 | — | 8 levels too few |
+| T20L16F2 | 14.3 M | 0 | int8 PTQ: 0, 7.897 | First upload (`t2-m02`) |
+| T18L16F2 | 4.37 M | 1,361 | — | Too small |
+| T18L16F2, MLP 3 × 128 | 4.40 M | 191 | — | Depth does not fix it |
+| T18L16F2 finest 16384 | 4.70 M | 0 | int8: 242 plain QAT, 114 hard QAT, 2.94 | At the int8 edge |
+| Fourier 1,024 freqs + MLP 4 × 1024 (no grid) | 5.26 M | 0 | not quantized, 19.6 fp32 | Fallback if grids are banned; test acc 0.690 |
+| Fourier + MLP 3 × 512 | 1.58 M | 878 k (cancelled) | — | Too small |
+
+**Lessons**
+1. fp32 E = 0 needs about 4.5 M grid values; below ~4.2 M every layout fails. 8 features per entry, 14–16 levels, 2^16 entries is the most efficient layout so far.
+2. P is the deflated size, not the value count: F8 grids zip to ~0.7 byte per value in int8.
+3. A model trained just to E = 0 near the size limit loses tens of points in int8 and QAT cannot win them all back (T17L16F4, T18L16F2 f16k): the int8 grid is too coarse there. Hard-point QAT halves the leftover errors but did not reach 0. Training past E = 0 helps little.
+4. QAT learning rate: 3e-5 (MLP) / 1e-4 (grid). 1e-4 / 1e-3 is too noisy.
+5. 6 bits or fewer only work for grids far above the size limit, and then the file is not smaller than int8 of a smaller grid.
+6. L1 on tables shrinks the int8 ZIP ~6 % but costs fp32 errors unless the grid has slack.
+
 ## Overparameterized Interpolator (Ananda's lane): best accuracy on 1 km points
 
 | ID | Idea | State | Evidence / notes |
