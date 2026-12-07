@@ -135,9 +135,11 @@ def features(lon, lat, root, workers=32, log=print, passes=4):
             todo = np.nonzero(~valid)[0]
             if len(todo) == 0:
                 break
-            zones = zone_of(lon[todo], lat[todo], shift, flip)
-            order = np.argsort(zones, kind="stable")
-            names, starts = np.unique(zones[order], return_index=True)
+            # zone as a number (strings are slow to sort for millions of points): 2 * zone + (1 if north)
+            code = ((np.floor((lon[todo] + 180) / 6).astype(np.int64) + shift) % 60 + 1) * 2 + ((lat[todo] >= 0) ^ flip)
+            order = np.argsort(code, kind="stable")
+            codes, starts = np.unique(code[order], return_index=True)
+            names = [f"{c // 2}{'N' if c % 2 else 'S'}" for c in codes.tolist()]
             groups = np.split(todo[order], starts[1:])
             parts = 6  # split each zone's files over several workers: zones are few and uneven
             jobs = [(z, lon[g], lat[g], k, parts) for z, g in zip(names, groups) for k in range(parts)]
