@@ -38,6 +38,7 @@ Shared code lives in `nef/` (Andrea owns it; both may change it, AGENTS.md secti
 
 | Award | Run ID | Score | Size (P) | ONNX SHA-256 | Submitted? |
 | --- | --- | --- | --- | --- | --- |
+| Most Efficient Overfitter | 1207-2329-af-chain-r1-s0 / L11-w128 q1 (T16L11F8, MLP 2 × 128, L1 3e-3, 90k steps through int8; re-packed with `overfit.rezip --layout`, commit 6c05e66) | S = 2.464 (E = 0, official evaluator, local) | 2.46 MB | `8a071811b1a23099c7a9c8f48bbd52ff27f0227310460128a0013aa3206ab239` | No (held candidate, 8 Dec 00:06) |
 | Most Efficient Overfitter | 1207-2329-af-chain-r1-s0 / L12-l1e2 q1 (T16L12F8, L1 1e-2, 60k steps through int8; re-packed with `overfit.rezip --layout`, commit a32ed2f) | S = 2.503 (E = 0, official evaluator, local) | 2.50 MB | `d79542afffd239f347b1ff0991ddd7a5979a6ac6cd6405f04deec375b2ae1288` | No (held candidate, 8 Dec 00:01) |
 | Most Efficient Overfitter | 1207-2342-af-chain-r2a-s1 / m06-half (the `t2-m06` model with its MLP weights stored as float16; commit e85d751) | S = 2.644 (E = 0, official evaluator, local) | 2.64 MB | `c800db5bec05f692650e80c783b3c09347a72038899c362a7b62a7f8ff562d75` | No (held candidate, 7 Dec 23:46) |
 | Most Efficient Overfitter | 1207-2120-af-chain-tq3b-s0 / T16L12F8-l1 q1 (60k steps through int8 from 50 %, L1 3e-3 on tables, then 10k hard int8 QAT; commit 8316046) | S = 2.664 (E = 0, server) | 2.66 MB | `6783751cf1665c1edaef67c5fee2005ef8f2a53f7698552ce79a7ef6ed246c85` | **Yes**: `t2-m06-8316046`, scored S = 2.664, rank 1 (7 Dec 21:50) |
