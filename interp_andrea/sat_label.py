@@ -1,11 +1,12 @@
-"""Label the 1 km grid with the teacher (idea X2).
+"""Label random points with the teacher (idea X2).
 
-The 5 km points are the centres of HEALPix nside 1304; the hidden 1 km grid is assumed to be nside 6520
-(docs/challenge.md). For every nside-6520 pixel centre that has AlphaEarth data, store the teacher's class.
+The organizers asked us (7 Dec) not to place synthetic labels on the hidden 1 km test coordinates, so the
+points here are random: uniform on the sphere, kept where a public 5 km training point is within ~25-50 km
+and AlphaEarth has data. The student (interp_andrea.sat_student) trains on them.
 
-Run: python -m interp_andrea.sat_label --teacher <run out dir> [--nside 6520] [--part 0 --parts 4]
-Writes $DATA_DIR/aef/grid_<nside>_part<k>of<n>.npz: ipix (uint32, RING order), label (uint8, class index 0-10),
-conf (uint8, top probability * 255).
+Run: python -m interp_andrea.sat_label --teacher <run out dir> --tag r5a [--bands 200 --per-band 20000000] [--part 0 --parts 24]
+Writes $DATA_DIR/aef/rand_<tag>_part<k>of<n>.npz: lon, lat (float32 degrees), label (uint8, class index 0-10),
+conf (uint8, top probability * 255), in random order.
 """
 
 import argparse
@@ -22,15 +23,34 @@ from overfit.models import build
 from interp_andrea.sat_teacher import from_checkpoint, probs
 
 
+MASK_NSIDE = 256  # ~23 km cells
+
+
+def land_mask(data, hp):
+    """Coarse cells (HEALPix nside 256) that hold a public 5 km training point, plus their neighbours."""
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    t = pq.read_table(data / "worldcover_train.parquet", columns=["geometry"])
+    lon, lat = pc.struct_field(t["geometry"], "x").to_numpy(), pc.struct_field(t["geometry"], "y").to_numpy()
+    cells = np.unique(hp.ang2pix(MASK_NSIDE, lon, lat, lonlat=True))
+    mask = np.zeros(12 * MASK_NSIDE**2, bool)
+    mask[cells] = True
+    nb = hp.get_all_neighbours(MASK_NSIDE, cells).ravel()
+    mask[nb[nb >= 0]] = True
+    return mask
+
+
 def main():
     import healpy as hp
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--teacher", required=True, nargs="+", help="run out dir(s) with teacher.pt; several = average their probabilities")
-    ap.add_argument("--tag", default="", help="name for this label set: files are grid_<nside>_<tag>_part...; empty = the first set (grid_<nside>_part...)")
-    ap.add_argument("--nside", type=int, default=6520)
+    ap.add_argument("--tag", required=True, help="name for this label set: files are rand_<tag>_part<k>of<n>.npz")
+    ap.add_argument("--bands", type=int, default=200, help="latitude bands (equal area); parts share them")
+    ap.add_argument("--per-band", type=int, default=20_000_000, help="random candidates per band, before the land mask")
+    ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--year", type=int, default=2021)
-    ap.add_argument("--chunk", type=int, default=3_000_000)
     ap.add_argument("--workers", type=int, default=32)
     ap.add_argument("--part", type=int, default=0)
     ap.add_argument("--parts", type=int, default=1)
@@ -56,20 +76,23 @@ def main():
         prior.load_state_dict(torch.load(pd / "model.pt", map_location=dev))
         prior.eval()
 
-    # RING order: pixel index grows from north to south, so an index range is a latitude band.
-    first = int(hp.ang2pix(args.nside, 0.0, args.lat_max, lonlat=True))
-    last = int(hp.ang2pix(args.nside, 0.0, args.lat_min, lonlat=True))
-    starts = np.arange(first, last, args.chunk)
-    mine = starts[args.part::args.parts]
+    # Random points, uniform on the sphere, kept where land is near (mask from the public 5 km points).
+    # One latitude band at a time, so each chunk reads only the files of that band.
+    mask = land_mask(data, hp)
+    z0, z1 = np.sin(np.radians(args.lat_min)), np.sin(np.radians(args.lat_max))
+    edges = np.linspace(z1, z0, args.bands + 1)  # north to south, equal areas
+    mine = np.arange(args.bands)[args.part::args.parts]
     if args.limit_chunks:
         mine = mine[:args.limit_chunks]
-    print(f"nside {args.nside}: pixels {first:,}..{last:,}, {len(starts)} chunks, this part {len(mine)}", flush=True)
+    print(f"{args.bands} latitude bands, this part {len(mine)}, {args.per_band:,} random candidates per band", flush=True)
 
-    ipix_all, label_all, conf_all, t0 = [], [], [], time.time()
-    for k, s in enumerate(mine):
-        ipix = np.arange(s, min(s + args.chunk, last), dtype=np.int64)
-        lon, lat = hp.pix2ang(args.nside, ipix, lonlat=True)
-        lon = np.where(lon > 180, lon - 360, lon)
+    lon_all, lat_all, label_all, conf_all, t0 = [], [], [], [], time.time()
+    for k, b in enumerate(mine):
+        rng = np.random.default_rng([args.seed, int(b)])
+        lat = np.degrees(np.arcsin(rng.uniform(edges[b + 1], edges[b], args.per_band)))
+        lon = rng.uniform(-180.0, 180.0, args.per_band)
+        near_land = mask[hp.ang2pix(MASK_NSIDE, lon, lat, lonlat=True)]
+        lon, lat = lon[near_land], lat[near_land]
         fv = {key: sat_sample.features(lon, lat, r, args.workers, log=lambda *x, **y: None, passes=1) for key, r in roots.items()}
         valid = np.all([v for _, v in fv.values()], axis=0)
         idx = np.nonzero(valid)[0]
@@ -81,18 +104,19 @@ def main():
                 e = None if prior is None else torch.cat([prior(q).log_softmax(1) for q in c.split(2**18)])
                 p = sum(probs(m, torch.cat([ft[key] for key in s], dim=1), ok, c, e) for (m, _), s in zip(teachers, sets))
                 conf, lab = (p / len(teachers)).max(1)
-            ipix_all.append(ipix[idx].astype(np.uint32 if args.nside < 18000 else np.int64))
+            lon_all.append(lon[idx].astype(np.float32))
+            lat_all.append(lat[idx].astype(np.float32))
             label_all.append(lab.cpu().numpy().astype(np.uint8))
             conf_all.append((conf * 255).round().cpu().numpy().astype(np.uint8))
-        n = sum(len(x) for x in ipix_all)
-        print(f"chunk {k + 1}/{len(mine)}: {len(idx):,} of {len(ipix):,} with data; total {n:,}; {time.time() - t0:.0f} s", flush=True)
+        n = sum(len(x) for x in label_all)
+        print(f"band {k + 1}/{len(mine)}: {len(idx):,} of {len(lon):,} near-land points have data; total {n:,}; {time.time() - t0:.0f} s", flush=True)
 
-    ipix = np.concatenate(ipix_all) if ipix_all else np.zeros(0, np.uint32)
-    label = np.concatenate(label_all) if label_all else np.zeros(0, np.uint8)
-    conf = np.concatenate(conf_all) if conf_all else np.zeros(0, np.uint8)
-    dst = data / "aef" / f"grid_{args.nside}_{args.tag + '_' if args.tag else ''}part{args.part}of{args.parts}.npz"
-    np.savez(dst, ipix=ipix, label=label, conf=conf)
-    metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args), "labelled_points": int(len(ipix)),
+    cat = lambda xs, t: np.concatenate(xs) if xs else np.zeros(0, t)
+    lon, lat, label, conf = cat(lon_all, np.float32), cat(lat_all, np.float32), cat(label_all, np.uint8), cat(conf_all, np.uint8)
+    order = np.random.default_rng([args.seed, args.part, 7]).permutation(len(label))  # mix the bands
+    dst = data / "aef" / f"rand_{args.tag}_part{args.part}of{args.parts}.npz"
+    np.savez(dst, lon=lon[order], lat=lat[order], label=label[order], conf=conf[order])
+    metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args), "labelled_points": int(len(label)),
                "class_counts": np.bincount(label, minlength=11).tolist(), "mean_conf": float(conf.mean() / 255) if len(conf) else None,
                "seconds": round(time.time() - t0, 1), "file": str(dst)}
     print(json.dumps(metrics, indent=2))

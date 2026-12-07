@@ -1,10 +1,10 @@
-"""Student for idea X2: a coordinate network trained on the teacher's labels of the 1 km grid.
+"""Student for idea X2: a coordinate network trained on the teacher's labels of random points.
 
-Training set: every HEALPix grid point labelled by interp_andrea.sat_label, plus the true 5 km labels.
-The teacher's held-out 10 % of the 5 km points keep the teacher's label here, so the student's accuracy
-on them is an honest estimate of the 1 km score (neither teacher nor student saw their true labels).
+Training set: the random points labelled by interp_andrea.sat_label, plus the true 5 km labels.
+No point is placed on the hidden 1 km grid (organizers' request, 7 Dec). The teacher's held-out 10 % of
+the 5 km points are never trained on, so the accuracy on them is an honest estimate of the 1 km score.
 
-Run: python -m interp_andrea.sat_student --teacher <run out dir> --log2t 24 --finest 32768
+Run: python -m interp_andrea.sat_student --teacher <run out dir> --tag r5a --log2t 24 --finest 32768
 Outputs in $OUT_DIR: model.pt, model.onnx, submission.zip, metrics.json.
 """
 
@@ -30,8 +30,8 @@ from overfit.train import strip
 def parse():
     ap = argparse.ArgumentParser()
     ap.add_argument("--teacher", required=True, help="teacher run out dir (for its seed and held-out share)")
-    ap.add_argument("--nside", type=int, default=6520)
-    ap.add_argument("--tag", default="", help="label set from interp_andrea.sat_label --tag (empty = the first set)")
+    ap.add_argument("--tag", required=True, help="label set from interp_andrea.sat_label --tag (files rand_<tag>_part*.npz)")
+    ap.add_argument("--thin", type=int, default=1, help="use every k-th labelled point (density test)")
     ap.add_argument("--encoder", default="hashgrid")
     ap.add_argument("--width", type=int, default=64)
     ap.add_argument("--depth", type=int, default=2)
@@ -62,8 +62,6 @@ def accuracy(model, x, y, chunk=2**18):
 
 
 def main():
-    import healpy as hp
-
     args = parse()
     data = Path(os.environ.get("DATA_DIR", "data"))
     out = Path(os.environ.get("OUT_DIR", "outputs"))
@@ -82,29 +80,24 @@ def main():
     va, tr = perm[:n_val], perm[n_val:]
     if args.use_val_labels:
         tr = perm
-    ipix5 = hp.ang2pix(args.nside, x5[:, 0].double().numpy(), x5[:, 1].double().numpy(), lonlat=True)
 
-    # Teacher labels on the grid; drop the grid points whose true label we train on.
-    parts = sorted((data / "aef").glob(f"grid_{args.nside}_{args.tag + '_' if args.tag else ''}part*.npz"))
-    assert parts, "no label files for this nside and tag"
-    z = [np.load(p) for p in parts]
-    ipix = np.concatenate([q["ipix"] for q in z]).astype(np.int64)
-    lab = np.concatenate([q["label"] for q in z])
-    conf = np.concatenate([q["conf"] for q in z])
-    keep = ~np.isin(ipix, ipix5[tr.numpy()])
-    if args.min_conf > 0:
-        keep &= conf >= args.min_conf * 255
-    in_grid_val = float(np.isin(ipix5[va.numpy()], ipix).mean())
-    ipix, lab = ipix[keep], lab[keep]
-    lon, lat = hp.pix2ang(args.nside, ipix, lonlat=True)
-    lon = np.where(lon > 180, lon - 360, lon)
-    xg = torch.from_numpy(np.column_stack((lon, lat)).astype("float32")).to(dev)
-    yg = torch.from_numpy(lab.astype(np.int64)).to(dev)
-    del lon, lat, ipix, lab, conf, z
+    # Teacher labels on random points (interp_andrea.sat_label). Every 1024th point is never trained on.
+    parts = sorted((data / "aef").glob(f"rand_{args.tag}_part*.npz"))
+    assert parts, f"no label files rand_{args.tag}_part*.npz"
+    step_ = max(1, args.thin)
+    xs, ys = [], []
+    for q in parts:
+        z = np.load(q)
+        ok = slice(None, None, step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
+        xs.append(torch.from_numpy(np.column_stack((z["lon"][ok], z["lat"][ok]))).to(dev))
+        ys.append(torch.from_numpy(z["label"][ok]).to(dev))
+    xg, yg = torch.cat(xs), torch.cat(ys)  # labels stay uint8 on the GPU
+    del xs, ys
+    hold = torch.arange(0, len(yg), 1024, device=dev)
     xt, yt = x5[tr].to(dev), y5[tr].to(dev)
     xv, yv = x5[va].to(dev), y5[va].to(dev)
-    print(f"grid points {len(yg):,} from {len(parts)} parts; true 5 km labels {len(yt):,}; held-out {len(yv):,} "
-          f"({in_grid_val:.4f} of them have a teacher label); load {time.time() - t0:.0f} s", flush=True)
+    print(f"random points {len(yg):,} from {len(parts)} parts; true 5 km labels {len(yt):,}; held-out {len(yv):,}; "
+          f"load {time.time() - t0:.0f} s", flush=True)
 
     model = build(args).to(dev)
     params = sum(p.numel() for p in model.parameters())
@@ -119,15 +112,17 @@ def main():
     fwd = torch.compile(model) if args.compile else model
     k = int(args.batch * args.true_frac)
     sub = torch.randint(0, len(yg), (2_000_000,), device=dev)
+    sub = sub + (sub % 1024 == 0).long() * (sub + 1 < len(yg)).long()
     log, t0 = [], time.time()
     for step in range(1, args.steps + 1):
         ig = torch.randint(0, len(yg), (args.batch - k,), device=dev)
+        ig = ig + (ig % 1024 == 0).long() * (ig + 1 < len(yg)).long()  # skip the never-trained points
         it = torch.randint(0, len(yt), (k,), device=dev)
         xb = torch.cat((xg[ig], xt[it]))
         if args.jitter_km > 0:
             n = torch.randn(len(xb), 2, device=dev) * args.jitter_km
             xb = shift(xb, n[:, 0], n[:, 1])
-        loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig], yt[it])))
+        loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])))
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
@@ -137,7 +132,8 @@ def main():
             log.append({"step": step, "loss": round(loss.item(), 4),
                         "acc_heldout_5km": round(accuracy(model, xv, yv), 4),
                         "acc_test_2655": round(accuracy(model, tx, ty), 4),
-                        "fidelity_grid": round(accuracy(model, xg[sub], yg[sub]), 4),
+                        "fidelity_seen": round(accuracy(model, xg[sub], yg[sub]), 4),
+                        "fidelity_unseen": round(accuracy(model, xg[hold], yg[hold]), 4),
                         "acc_true_5km_train": round(accuracy(model, xt[:500_000], yt[:500_000]), 4),
                         "sec": round(time.time() - t0, 1)})
             model.train()
@@ -146,9 +142,10 @@ def main():
     model.eval()
     acc5 = accuracy(model, x5.to(dev), y5.to(dev))
     metrics = {
-        "run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "grid_points": len(yg),
+        "run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "random_points": len(yg),
         "acc_heldout_5km": accuracy(model, xv, yv), "heldout_points": len(yv), "heldout_is_honest": not args.use_val_labels,
-        "acc_test_2655": accuracy(model, tx, ty), "fidelity_grid": accuracy(model, xg[sub], yg[sub]),
+        "acc_test_2655": accuracy(model, tx, ty), "fidelity_seen": accuracy(model, xg[sub], yg[sub]),
+        "fidelity_unseen": accuracy(model, xg[hold], yg[hold]),
         "acc_5km": acc5, "errors_5km": round((1 - acc5) * len(y5)), "train_seconds": round(time.time() - t0, 1), "log": log,
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
