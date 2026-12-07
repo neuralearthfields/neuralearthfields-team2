@@ -49,6 +49,9 @@ def parse():
     ap.add_argument("--hard-eval-every", type=int, default=250, help="eval (and refresh the hard pool) this often once hard batches are on")
     ap.add_argument("--give-up-at", type=float, default=0.8, help="fraction of --steps at which --give-up-errors is checked (errors fall late: 0.6 is too early)")
     ap.add_argument("--give-up-errors", type=int, default=0, help="stop (exit 3, no export) if errors are still above this; 0 = off")
+    ap.add_argument("--qat-from", type=float, default=0.0,
+                    help="from this fraction of --steps on, train through int8 fake quantization of the grid tables; 0 = off")
+    ap.add_argument("--qat-bits", type=int, default=8)
     ap.add_argument("--train-file", default="worldcover_train.parquet")
     ap.add_argument("--test-file", default="worldcover_test.parquet")
     return ap.parse_args()
@@ -83,6 +86,17 @@ def errors_and_pool(model, x, y, margin, chunk=2**18):
         other = lg.scatter(1, t[:, None], float("-inf")).amax(1)
         pool.append(torch.nonzero(true - other < margin)[:, 0] + i)
     return e, torch.cat(pool)
+
+
+def plain_state(model):
+    """State dict with parametrized (fake-quantized) tables written as plain tensors of their current values."""
+    sd = model.state_dict()
+    if not any(".parametrizations." in k for k in sd):
+        return sd
+    out = {k: v for k, v in sd.items() if ".parametrizations." not in k}
+    for i, t in enumerate(model.encoder.tables):
+        out[f"encoder.tables.{i}"] = t.detach().clone()
+    return out
 
 
 def batch_idx(n, batch, pool, frac, dev):
@@ -122,6 +136,16 @@ def main():
     best_e, log, t0, pool, gave_up = None, [], time.time(), None, False
     every = args.eval_every
     for step in range(1, args.steps + 1):
+        if args.qat_from and step == int(args.qat_from * args.steps):
+            from torch.nn.utils import parametrize
+            from overfit.quant import FakeQuant
+            qmax = 2 ** (args.qat_bits - 1) - 1
+            for i in range(len(model.encoder.tables)):
+                parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmax))
+            enc = list(model.encoder.parameters())
+            fwd = torch.compile(model) if args.compile else model
+            best_e = None  # errors are now counted on the quantized model
+            print(f"step {step}: training through int{args.qat_bits} fake quantization", flush=True)
         idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
         loss = F.cross_entropy(fwd(x[idx]), y[idx])
         if args.l1 > 0:
@@ -140,7 +164,7 @@ def main():
             print(log[-1], flush=True)
             if best_e is None or e < best_e:
                 best_e = e
-                torch.save(model.state_dict(), out / "model.pt")
+                torch.save(plain_state(model), out / "model.pt")
             if e == 0 and not args.no_stop_at_zero:
                 break
             if args.give_up_errors and step >= args.give_up_at * args.steps and e > args.give_up_errors:
@@ -154,6 +178,11 @@ def main():
         print(f"gave up at step {step}: {e} errors > {args.give_up_errors}", flush=True)
         sys.exit(3)
 
+    if args.qat_from:
+        from torch.nn.utils import parametrize
+        for i in range(len(model.encoder.tables)):
+            if parametrize.is_parametrized(model.encoder.tables, str(i)):
+                parametrize.remove_parametrizations(model.encoder.tables, str(i), leave_parametrized=True)
     model.load_state_dict(torch.load(out / "model.pt"))
     model.eval()
     e = errors(model, x, y)
