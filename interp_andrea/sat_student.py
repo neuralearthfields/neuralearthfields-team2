@@ -91,8 +91,11 @@ def main():
         ok = slice(None, None, step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
         xs.append(np.column_stack((z["lon"][ok], z["lat"][ok])))
         ys.append(z["label"][ok])
-        if args.soft:
+        if args.soft and "top" in z.files:
             ts.append(z["top"][ok][:, 1:])  # second class, p1, p2
+        elif args.soft:  # older label sets hold only the best class and its probability
+            c = z["conf"][ok]
+            ts.append(np.column_stack((z["label"][ok], c, np.zeros_like(c))))
     n_g = sum(len(y) for y in ys)
     xg, yg = torch.empty((n_g, 2), device=dev), torch.empty(n_g, dtype=torch.uint8, device=dev)  # labels stay uint8
     tg = torch.empty((n_g, 3), dtype=torch.uint8, device=dev) if args.soft else None
@@ -139,6 +142,7 @@ def main():
             tgt[:len(ig)] = ((1 - p1 - p2).clamp(min=0) / 9)[:, None]
             tgt[:len(ig)].scatter_(1, t3[:, :1].long(), p2[:, None])
             tgt[:len(ig)].scatter_(1, c1[:, None], p1[:, None])
+            tgt[:len(ig)] /= tgt[:len(ig)].sum(1, keepdim=True)
             tgt[len(ig):].scatter_(1, yt[it][:, None], 1.0)
             loss = -(tgt * fwd(xb).log_softmax(1)).sum(1).mean()
         else:
