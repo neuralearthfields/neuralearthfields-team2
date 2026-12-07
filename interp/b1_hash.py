@@ -1,0 +1,296 @@
+"""B1 and B2 (ported from Ananda's pre-event bench, pgdm/nef, configs/b1_hash.yaml, b2_hash_*.yaml) on the real 5 km grid,
+for the Interpolator.
+
+B2 (--frozen geoclip | satclip-l10 | satclip-l40): B1's hash features concatenated with LayerNorm + Linear(D -> 256) of a
+frozen pretrained location encoder (interp/pretrained.py, weights in $DATA_DIR/weights), then the same ResMLP. The frozen
+embeddings of all 5 km points are computed once (float16 on the GPU); the exported ONNX contains the frozen encoder.
+
+Model: (lon, lat) -> unit vector u -> 3D multiresolution hash grid on u * R in km (12 levels, cells geometric from 2000 km to
+5 km, 2^20 entries x 4 features per level, 8 corners, trilinear) -> pre-norm residual MLP (width 256, 3 blocks, GELU) -> 11.
+Training: AdamW (MLP lr 2e-3, weight decay 1e-4 on matrices; hash table lr 1e-2, no decay, eps 1e-15), warm-up 2 %, cosine to
+1 %. A random 10 % of the 5 km points (seed 0) is held out as val5. Checkpoint selection on val5 only, among steps that fit
+>= MIN_FIT of train5 (as in pgdm/nef): best (val5 OA), best_ba (val5 balanced accuracy); best_any = val5 OA over all steps.
+The 2,655-point test file is only monitored, never used for selection. Exports the `best` checkpoint (or best_any) to ONNX.
+
+Run: python -m interp.b1_hash [--log2t 20] [--steps 30000]
+Outputs in $OUT_DIR: best.pt / best_ba.pt / best_any.pt / last.pt, model.onnx, submission.zip, curve.csv, metrics.json.
+"""
+
+import argparse
+import copy
+import json
+import math
+import os
+import time
+import zipfile
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from interp.pretrained import load_frozen
+from overfit.baseline import load
+from overfit.train import strip
+
+EARTH_R_KM = 6371.0
+PRIMES = (1, 2654435761, 805459861)
+K = 11
+
+
+def lonlat_to_unit(coords):
+    r = coords * (math.pi / 180)  # plain multiply instead of deg2rad: exports cleanly
+    lon, lat = r[:, 0], r[:, 1]
+    return torch.stack((lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), dim=1)
+
+
+class HashGrid3D(nn.Module):
+    """As pgdm/nef model/encoders.py HashGrid3D (one table for all levels, dense levels where they fit)."""
+
+    def __init__(self, levels=12, log2_t=20, features=4, coarsest_km=2000.0, finest_km=5.0, init=1e-4):
+        super().__init__()
+        self.levels, self.features, self.T, self.R = levels, features, 2**log2_t, EARTH_R_KM
+        g = (finest_km / coarsest_km) ** (1.0 / max(levels - 1, 1))
+        self.cell_km = [coarsest_km * g**l for l in range(levels)]
+        self.res = [int(math.ceil(2 * self.R / c)) for c in self.cell_km]
+        self.dense = [(r + 1) ** 3 <= self.T for r in self.res]
+        sizes = [(r + 1) ** 3 if d else self.T for r, d in zip(self.res, self.dense)]
+        self.offsets = [0]
+        for s in sizes[:-1]:
+            self.offsets.append(self.offsets[-1] + s)
+        self.table = nn.Parameter(torch.empty(sum(sizes), features).uniform_(-init, init))
+        self.out_dim = levels * features
+
+    def forward(self, u):
+        q = u * self.R + self.R  # km in [0, 2R]
+        out = []
+        for l, r in enumerate(self.res):
+            p = q / (2 * self.R) * r
+            p0 = torch.floor(p)
+            w = p - p0
+            i0 = p0.long().clamp(0, r - 1)
+            corners, wts = [], []
+            for dx in (0, 1):
+                for dy in (0, 1):
+                    for dz in (0, 1):
+                        ix, iy, iz = i0[:, 0] + dx, i0[:, 1] + dy, i0[:, 2] + dz
+                        if self.dense[l]:
+                            idx = ix + (r + 1) * (iy + (r + 1) * iz)
+                        else:
+                            idx = torch.bitwise_xor(torch.bitwise_xor(ix * PRIMES[0], iy * PRIMES[1]), iz * PRIMES[2]) & (self.T - 1)
+                        corners.append(idx + self.offsets[l])
+                        wx = w[:, 0] if dx else 1 - w[:, 0]
+                        wy = w[:, 1] if dy else 1 - w[:, 1]
+                        wz = w[:, 2] if dz else 1 - w[:, 2]
+                        wts.append(wx * wy * wz)
+            f = self.table[torch.stack(corners, 1)]  # (N, 8, F): one Gather per level
+            out.append((f * torch.stack(wts, 1).unsqueeze(-1)).sum(1))
+        return torch.cat(out, 1)
+
+
+class ResBlock(nn.Module):
+    def __init__(self, w):
+        super().__init__()
+        self.net = nn.Sequential(nn.LayerNorm(w), nn.Linear(w, w), nn.GELU(), nn.Linear(w, w))
+
+    def forward(self, x):
+        return x + self.net(x)
+
+
+class ResMLP(nn.Module):
+    def __init__(self, n_in, width, depth, n_out):
+        super().__init__()
+        self.inp = nn.Linear(n_in, width)
+        self.blocks = nn.Sequential(*[ResBlock(width) for _ in range(depth)])
+        self.out = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, n_out))
+
+    def forward(self, x):
+        return self.out(self.blocks(self.inp(x)))
+
+
+class B1(nn.Module):
+    """B1 (frozen None) or B2 (frozen = a pretrained encoder, kept frozen and in eval mode)."""
+
+    def __init__(self, a, frozen=None):
+        super().__init__()
+        self.enc = HashGrid3D(a.levels, a.log2t, a.feats, a.coarsest_km, a.finest_km)
+        self.frozen = frozen
+        n_in = self.enc.out_dim
+        if frozen is not None:
+            self.fproj = nn.Sequential(nn.LayerNorm(frozen.out_dim), nn.Linear(frozen.out_dim, a.proj))
+            n_in += a.proj
+        self.net = ResMLP(n_in, a.width, a.depth, K)
+
+    def train(self, mode=True):
+        super().train(mode)
+        if self.frozen is not None:
+            self.frozen.eval()
+        return self
+
+    def forward(self, coords, emb=None):
+        h = self.enc(lonlat_to_unit(coords))
+        if self.frozen is None:
+            return self.net(h)
+        if emb is None:
+            emb = self.frozen(coords)
+        return self.net(torch.cat((h, self.fproj(emb.float())), 1))
+
+
+@torch.inference_mode()
+def embed(frozen, x, chunk=2**16):
+    return torch.cat([frozen(c).half() for c in x.split(chunk)])
+
+
+@torch.inference_mode()
+def predict(model, x, emb=None, chunk=2**18):
+    model.eval()
+    ems = [None] * len(x.split(chunk)) if emb is None else emb.split(chunk)
+    p = torch.cat([model(c, e).argmax(1) for c, e in zip(x.split(chunk), ems)])
+    model.train()
+    return p
+
+
+def scores(y, p):
+    """Overall accuracy and balanced accuracy (mean recall over the classes present in y)."""
+    oa = (p == y).float().mean().item()
+    n = torch.bincount(y, minlength=K)
+    hit = torch.bincount(y[p == y], minlength=K)
+    present = n > 0
+    ba = (hit[present].float() / n[present].float()).mean().item()
+    return oa, ba
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--levels", type=int, default=12)
+    ap.add_argument("--log2t", type=int, default=20)
+    ap.add_argument("--feats", type=int, default=4)
+    ap.add_argument("--coarsest-km", type=float, default=2000.0)
+    ap.add_argument("--finest-km", type=float, default=5.0)
+    ap.add_argument("--width", type=int, default=256)
+    ap.add_argument("--depth", type=int, default=3)
+    ap.add_argument("--frozen", choices=["none", "geoclip", "satclip-l10", "satclip-l40"], default="none")
+    ap.add_argument("--proj", type=int, default=256, help="B2: frozen embedding -> LayerNorm + Linear(D -> proj)")
+    ap.add_argument("--steps", type=int, default=30000)
+    ap.add_argument("--batch", type=int, default=65536)
+    ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--lr-table", type=float, default=1e-2)
+    ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--warmup-frac", type=float, default=0.02)
+    ap.add_argument("--min-lr-ratio", type=float, default=0.01)
+    ap.add_argument("--val-frac", type=float, default=0.1)
+    ap.add_argument("--min-fit", type=float, default=0.99)
+    ap.add_argument("--eval-every", type=int, default=1000)
+    ap.add_argument("--patience", type=int, default=0,
+                    help="early stopping: stop after this many evaluations without a new best val5 OA (0 = off)")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--train-file", default="worldcover_train.parquet")
+    ap.add_argument("--test-file", default="worldcover_test.parquet")
+    a = ap.parse_args()
+
+    data = Path(os.environ.get("DATA_DIR", "data"))
+    out = Path(os.environ.get("OUT_DIR", "outputs"))
+    out.mkdir(parents=True, exist_ok=True)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(a.seed)
+
+    x, y = (t.to(dev) for t in load(data / a.train_file))
+    tx, ty = (t.to(dev) for t in load(data / a.test_file))
+    perm = torch.randperm(len(y), generator=torch.Generator().manual_seed(0)).to(dev)
+    n_val = int(a.val_frac * len(y))
+    vi, ti = perm[:n_val], perm[n_val:]
+    xtr, ytr, xva, yva = x[ti], y[ti], x[vi], y[vi]
+    print(f"train5 {len(ytr):,}  val5 {len(yva):,}  test {len(ty):,}", flush=True)
+
+    frozen = None if a.frozen == "none" else load_frozen(a.frozen, data / "weights")
+    model = B1(a, frozen).to(dev)
+    n_par = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    n_frozen = sum(p.numel() for p in model.parameters() if not p.requires_grad)
+    print(f"trainable parameters {n_par:,}; frozen {a.frozen} {n_frozen:,}; levels cell km "
+          f"{[round(c, 1) for c in model.enc.cell_km]}; dense {sum(model.enc.dense)}", flush=True)
+    etr = eva = e_all = None
+    if frozen is not None:
+        t1 = time.time()
+        e_all = embed(frozen, x)
+        etr, eva = e_all[ti], e_all[vi]
+        print(f"frozen embeddings {tuple(e_all.shape)} in {time.time() - t1:.0f}s, "
+              f"std {e_all.float().std().item():.3f}, finite {bool(torch.isfinite(e_all).all())}", flush=True)
+    table, decay, other = [], [], []
+    for n, p in model.named_parameters():
+        if p.requires_grad:
+            (table if n.endswith("enc.table") else decay if p.dim() == 2 else other).append(p)
+    groups = [dict(params=decay, lr=a.lr, weight_decay=a.weight_decay), dict(params=other, lr=a.lr, weight_decay=0.0),
+              dict(params=table, lr=a.lr_table, weight_decay=0.0, eps=1e-15)]
+    opt = torch.optim.AdamW(groups, betas=(0.9, 0.99))
+    warm = max(1, int(a.warmup_frac * a.steps))
+
+    def factor(s):
+        if s < warm:
+            return (s + 1) / warm
+        t = (s - warm) / max(1, a.steps - warm)
+        return a.min_lr_ratio + (1 - a.min_lr_ratio) * 0.5 * (1 + math.cos(math.pi * t))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, factor)
+    best = dict(best=-1.0, best_ba=-1.0, best_any=-1.0)
+    since_best = 0
+    info, log, t0 = {}, [], time.time()
+    curve = open(out / "curve.csv", "w")
+    curve.write("step,loss,train5_OA,val5_OA,val5_BA,test_OA,test_BA,sec\n")
+    for step in range(1, a.steps + 1):
+        idx = torch.randint(0, len(ytr), (a.batch,), device=dev)
+        loss = F.cross_entropy(model(xtr[idx], None if etr is None else etr[idx]), ytr[idx])
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        sched.step()
+        if step % a.eval_every == 0 or step == a.steps:
+            tr_oa, _ = scores(ytr, predict(model, xtr, etr))
+            va_oa, va_ba = scores(yva, predict(model, xva, eva))
+            te_oa, te_ba = scores(ty, predict(model, tx))  # test: frozen encoder run live (as in the ONNX)
+            row = dict(step=step, loss=round(loss.item(), 5), train5_OA=round(tr_oa, 5), val5_OA=round(va_oa, 5),
+                       val5_BA=round(va_ba, 5), test_OA=round(te_oa, 5), test_BA=round(te_ba, 5), sec=round(time.time() - t0))
+            curve.write(",".join(str(v) for v in row.values()) + "\n")
+            curve.flush()
+            fit = tr_oa >= a.min_fit
+            tags = []
+            for name, val, ok in (("best", va_oa, fit), ("best_ba", va_ba, fit), ("best_any", va_oa, True)):
+                if ok and val > best[name]:
+                    best[name] = val
+                    tags.append(name)
+                    info[name] = row
+                    torch.save(model.state_dict(), out / f"{name}.pt")
+            log.append(row)
+            print(row, ("* " + ", ".join(tags)) if tags else "", flush=True)
+            since_best = 0 if "best_any" in tags else since_best + 1
+            if a.patience and since_best >= a.patience:
+                print(f"early stop at step {step}: no new best val5 OA for {a.patience} evaluations", flush=True)
+                break
+    torch.save(model.state_dict(), out / "last.pt")
+    info["last"] = log[-1]
+
+    pick = "best" if (out / "best.pt").exists() else "best_any"
+    model.load_state_dict(torch.load(out / f"{pick}.pt"))
+    model.eval()
+    e = int((predict(model, x, e_all) != y).sum())
+    cpu = copy.deepcopy(model).cpu().eval()
+    torch.onnx.export(
+        cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
+        dynamic_shapes=({0: torch.export.Dim("batch", min=1)},), dynamo=True,
+    ).save(out / "model.onnx")
+    (out / "model.onnx.data").unlink(missing_ok=True)
+    strip(out / "model.onnx")
+    with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        z.write(out / "model.onnx", arcname="model.onnx")
+
+    zip_mb = (out / "submission.zip").stat().st_size / 1e6
+    metrics = {
+        "run_id": os.environ.get("RUN_ID"), "args": vars(a), "parameters": n_par, "frozen_parameters": n_frozen, "exported": pick,
+        "checkpoints": info, "errors_5km_all": e, "zip_mb": zip_mb, "score_S": zip_mb + e**2,
+        "acc_test_2655": info[pick]["test_OA"], "stopped_at": log[-1]["step"], "train_seconds": round(time.time() - t0, 1), "log": log,
+    }
+    print(json.dumps({k: v for k, v in metrics.items() if k != "log"}, indent=2))
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,6 @@
 # Ideas
 
-Current: 7 December 2026. Only ideas allowed by the rules. Nothing has been run.
+Current: 8 December 2026. Only ideas allowed by the rules.
 
 One row per approach. States: **proposed**, **running**, **worked**, **failed**. Update the row in place when a run finishes (with run IDs), and write down *why* an idea failed.
 
@@ -79,7 +79,7 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 
 | ID | Idea | State | Evidence / notes |
 | --- | --- | --- | --- |
-| I3 | Large coordinate network (no size penalty): multi-resolution encoding + wide MLP, trained on all 5 km labels | proposed | Baseline. Organizers' best neural field: 0.665 |
+| I3 | Large coordinate network (no size penalty): multi-resolution encoding + wide MLP, trained on all 5 km labels | running | B1 port (`interp/b1_hash.py`: 3D hash grid on the sphere, 12 levels 2000 -> 5 km, 2^20 x 4, ResMLP 256 x 3) memorises within ~2k steps and interpolates worse as it does: val5 0.657 at step 500, test 0.683-0.690 (run 1208-0009-ak-b1hash-T20-s0). **A coarser finest level is the lever**: finest 10 / 20 / 40 km give val5 0.694 / 0.714 / **0.719**, test 0.723 / 0.737 / **0.737** (2,655 pts), and at 40 km the curve is flat (no memorising). Bigger grids (more features, larger table, finer levels) only add memorising capacity. Select on val5 alone (the 'fit >= 99 %' rule costs ~2 pts). Runs 1208-0059-ak-b1opt-*, 1208-0107-ak-b1opt-* (Ananda) |
 | X2 | Embedding teacher: classifier from AlphaEarth / Tessera embeddings (or Sentinel-2, NDVI) to class, trained on the 5 km labels; its predictions on dense extra points train the coordinate network | running (Andrea's agent, from 7 Dec 21:00, with Andrea's yes) | Allowed by rule 2. **Data access confirmed** (7 Dec 20:55): AlphaEarth 2021 is public at `source.coop/tge-labs/aef` (the organizers' lab; no account): 33,281 COGs, 64 int8 bands at 10 m, with mean overviews (320 m, 640 m, …). One file's 640 m level reads in 2–5 s; MARVIN's login node reaches the host at 22 MB/s. Plan: `overfit/sat_fetch.py` → teacher on the 5.5 M labels → held-out accuracy → pseudo-labels on the 1 km grid (HEALPix 6520, see challenge.md) → big hash-grid student. Validate with I6 |
 | X3 | Embeddings as extra targets or pretraining: the coordinate network also predicts the embedding at each point | proposed | Allowed by rule 2. Cheaper than X2 if dense pseudo-labels are too slow |
 | I5 | Ensemble of several coordinate networks in one ONNX | proposed | Only if time allows; watch the 600 s CPU limit |
