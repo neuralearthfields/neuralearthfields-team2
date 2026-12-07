@@ -10,6 +10,7 @@ One row per task in progress, blocked or handed off. Claim here and push **befor
 | --- | --- | --- | --- | --- |
 | Interpolator tests from Andrea's PC on 2 of Andrea's own 4 GPUs: I9 (train on jittered coordinates = smooth vote) and I10 (average over shifted coordinates) | Andrea's agent (interpolator session) | new file `overfit/smooth.py` only | Test accuracy per variant recorded in Runs and docs/ideas.md | Started 20:25 |
 | Overfitter search (smallest file with E = 0) | Andrea's agent (overfitter session) | `overfit/` | Ongoing | **At most 2 GPUs** for this session (Andrea, 20:20); the other 2 stay for Andrea's other agents. Now: 1207-2032-af-qat-long-s1, 1207-2035-af-chain-tq2-s0. Best held candidate 2.921 MB |
+| **X2 satellite teacher** (Andrea's yes, 21:00): download AlphaEarth 2021 at 320–640 m from source.coop/tge-labs/aef to `~/nef/data/aef/`, classifier embedding → class on the 5 km labels, held-out accuracy; if it beats 0.74, label the 1 km grid (HEALPix 6520) and train a big coordinate network on it | Andrea's agent (interpolator session) | new files `overfit/sat_*.py` only | Held-out teacher accuracy recorded; then a scored upload | Started 21:00 |
 | Ask the organizers the remaining open questions (hash grids, P definition, where the commit hash goes) | Andrea | docs/challenge.md | Answers recorded with dates | Open |
 
 ## Runs

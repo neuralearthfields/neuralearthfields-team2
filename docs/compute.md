@@ -28,6 +28,7 @@ How a run works:
 - Paths to MARVIN files in a `submit` command: write them in full (`/home/<user>/nef/...`). Your local shell expands `~` (also in `X=~/...` assignments) to your own PC's home before the command is sent (seen 7 Dec, run 1207-2032-af-qat-long-s0).
 - Defaults: partition `mlgpu_medium`, account `ag_ilr_russwurm`, 1 GPU, 8 CPUs, 60 GB, 2 hours, and the saved reservation (if any).
 - Each teammate's runs, data and environment live in that person's own MARVIN home. Never read or change the other person's.
+- Extra packages in Andrea's environment (7 Dec 21:00): `rasterio`, `healpy` (for `overfit/sat_*.py`).
 - Need extra Python packages? Install them on the login node with `scripts/marvin.sh exec` and `uv pip install --python ~/.venvs/neuralearthfields/bin/python <pkg>`, then record the change here. The NEF-MARVIN app re-syncs that environment to the starter's lock file when it starts a session, which can remove extra packages.
 
 ## Setting up a teammate's PC
