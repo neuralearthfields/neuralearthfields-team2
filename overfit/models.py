@@ -36,9 +36,10 @@ class HashGrid(nn.Module):
     Level l has `2r x r` cells (lon wraps). Levels with more than 2^log2t corners are hashed.
     """
 
-    def __init__(self, levels=16, feats=2, log2t=19, base=8, finest=4096, dense_res=0, dense_feats=4, gate=False):
+    def __init__(self, levels=16, feats=2, log2t=19, base=8, finest=4096, dense_res=0, dense_feats=4, gate=False,
+                 table_size=0):
         super().__init__()
-        t = 2**log2t
+        t = table_size or 2**log2t  # table_size: any entry count, for steps finer than a power of two
         growth = math.exp((math.log(finest) - math.log(base)) / max(levels - 1, 1))
         self.res = [int(round(base * growth**i)) for i in range(levels)]
         self.size = [min(t, 2 * r * (r + 1)) for r in self.res]
@@ -126,7 +127,8 @@ def build(args):
         enc = Fourier(args.fourier_n, tuple(args.fourier_scales), args.seed)
     elif args.encoder == "hashgrid":
         enc = HashGrid(args.levels, args.feats, args.log2t, args.base, args.finest,
-                       getattr(args, "dense_res", 0), getattr(args, "dense_feats", 4), getattr(args, "gate", False))
+                       getattr(args, "dense_res", 0), getattr(args, "dense_feats", 4), getattr(args, "gate", False),
+                       getattr(args, "table_size", 0))
     else:
         raise ValueError(args.encoder)
     return Net(enc, args.width, args.depth)
