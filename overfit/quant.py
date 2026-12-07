@@ -11,6 +11,7 @@ Outputs in $OUT_DIR: model_q.pt, model.onnx, submission.zip, metrics.json.
 import argparse
 import copy
 import json
+import math
 import os
 import time
 import zipfile
@@ -131,6 +132,7 @@ def main():
     ap.add_argument("--clip-pct", type=float, default=100.0, help="scale from this percentile of |w| per column; 100 = max")
     ap.add_argument("--prune-frac", type=float, default=0.0, help="zero the smallest |w| share of each table, fixed during QAT")
     ap.add_argument("--dense-bits", type=int, default=-1, help="bits of the extra dense level (train --dense-res); -1 = as trained, 0 = --bits")
+    ap.add_argument("--cosine", action="store_true", help="decay both learning rates to 0 over --qat-steps (a constant rate keeps a floor of errors on grids at their limit)")
     ap.add_argument("--mlp-half", action="store_true", help="store the MLP weights as float16 (fine-tuned through the rounding)")
     ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
     args = ap.parse_args()
@@ -187,6 +189,9 @@ def main():
         fwd = torch.compile(model) if args.compile else model
         model.train()
         for step in range(1, args.qat_steps + 1):
+            if args.cosine:
+                for g, base in zip(opt.param_groups, (args.lr_enc, args.lr)):
+                    g["lr"] = base * 0.5 * (1 + math.cos(math.pi * (step - 1) / args.qat_steps))
             idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
             loss = F.cross_entropy(fwd(x[idx]), y[idx])
             opt.zero_grad(set_to_none=True)
