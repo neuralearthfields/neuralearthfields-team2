@@ -21,6 +21,7 @@ import torch.nn.functional as F
 
 from overfit.baseline import load
 from interp_andrea.export import export
+from interp_andrea.models import build_sparse
 from overfit.models import build
 from interp_andrea.smooth import shift
 
@@ -52,6 +53,8 @@ def parse():
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--no-export", action="store_true")
     ap.add_argument("--half", action="store_true", help="store the grid tables as float16 in the ONNX (half the file)")
+    ap.add_argument("--int8", action="store_true", help="store the grid tables as int8 in the ONNX (a quarter of the file)")
+    ap.add_argument("--sparse", action="store_true", help="sparse table gradients and SparseAdam: for very large tables")
     ap.add_argument("--zip-level", type=int, default=1)
     return ap.parse_args()
 
@@ -112,16 +115,19 @@ def main():
     print(f"random points {len(yg):,} from {len(parts)} parts; true 5 km labels {len(yt):,}; held-out {len(yv):,}; "
           f"load {time.time() - t0:.0f} s", flush=True)
 
-    model = build(args).to(dev)
+    model = (build_sparse(args) if args.sparse else build(args)).to(dev)
     params = sum(p.numel() for p in model.parameters())
     print(f"{params:,} stored values", flush=True)
-    opt = torch.optim.Adam(
-        [{"params": model.encoder.parameters(), "lr": args.lr_enc}, {"params": model.head.parameters(), "lr": args.lr}],
-        betas=(0.9, 0.99), eps=1e-15,
-    )
+    kw = {"betas": (0.9, 0.99), "eps": 1e-15}
+    if args.sparse:  # the tables get sparse gradients: only the rows a batch reads are updated
+        opts = [torch.optim.SparseAdam(list(model.encoder.parameters()), lr=args.lr_enc, **kw),
+                torch.optim.Adam(model.head.parameters(), lr=args.lr, **kw)]
+    else:
+        opts = [torch.optim.Adam([{"params": model.encoder.parameters(), "lr": args.lr_enc},
+                                  {"params": model.head.parameters(), "lr": args.lr}], **kw)]
     warm = min(500, args.steps // 10)
-    sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: min(1, (s + 1) / warm) * 0.5 * (1 + math.cos(s / args.steps * math.pi)))
+    scheds = [torch.optim.lr_scheduler.LambdaLR(
+        o, lambda s: min(1, (s + 1) / warm) * 0.5 * (1 + math.cos(s / args.steps * math.pi))) for o in opts]
     fwd = torch.compile(model) if args.compile else model
     k = int(args.batch * args.true_frac)
     sub = torch.randint(0, len(yg), (2_000_000,), device=dev)
@@ -147,10 +153,12 @@ def main():
             loss = -(tgt * fwd(xb).log_softmax(1)).sum(1).mean()
         else:
             loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])))
-        opt.zero_grad(set_to_none=True)
+        for o in opts:
+            o.zero_grad(set_to_none=True)
         loss.backward()
-        opt.step()
-        sched.step()
+        for o, sc in zip(opts, scheds):
+            o.step()
+            sc.step()
         if step % args.eval_every == 0 or step == args.steps:
             model.eval()
             log.append({"step": step, "loss": round(loss.item(), 4),
@@ -174,7 +182,7 @@ def main():
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     if not args.no_export:
-        metrics.update(export(model, out, args.half, args.zip_level, xv[:200_000]))
+        metrics.update(export(model, out, args.half, args.zip_level, xv, int8=args.int8, labels=yv))
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     print(json.dumps({k_: v for k_, v in metrics.items() if k_ != "log"}, indent=2))
 

@@ -1,9 +1,10 @@
-"""ONNX export for the interpolator students, with the grid tables optionally stored as float16.
+"""ONNX export for the interpolator students, with the grid tables optionally stored as float16 or int8.
 
-float16 tables halve the file, so a student twice as large fits under the 2 GiB ONNX limit. The graph reads
-table rows with Gather and casts only those rows to float32 (standard ONNX ops; still a learned grid model).
+float16 tables halve the file and int8 tables quarter it, so a student two or four times as large fits under
+the 2 GiB ONNX limit. The graph reads table rows with Gather and converts only those rows to float32
+(Cast, and for int8 a Mul by one scale per feature column): standard ONNX ops, still a learned grid model.
 
-Run: python -m interp_andrea.export --init <student run out dir> [--half]
+Run: python -m interp_andrea.export --init <student run out dir> [--half | --int8]
 Writes model.onnx and submission.zip into $OUT_DIR and reports the agreement with the PyTorch model.
 """
 
@@ -44,18 +45,41 @@ class HalfGrid(nn.Module):
             cy = torch.stack((yi, yi, yi + 1, yi + 1), dim=1)
             idx = cy * (2 * r) + cx if dense else (cx * PRIMES[0] + cy * PRIMES[1]) % size
             w = torch.cat(((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy), dim=1)
-            f = torch.nn.functional.embedding(idx, getattr(self, f"table{i}")).float()  # Gather, then Cast
-            out.append((w[:, :, None] * f).sum(1))
+            out.append((w[:, :, None] * self.rows(i, idx)).sum(1))
         return torch.cat(out, dim=1)
 
+    def rows(self, i, idx):
+        return torch.nn.functional.embedding(idx, getattr(self, f"table{i}")).float()  # Gather, then Cast
 
-def export(model, out, half=False, zip_level=1, check_points=None):
-    """Write out/model.onnx and out/submission.zip. Returns sizes and the agreement with `model` on check_points."""
+
+class Int8Grid(HalfGrid):
+    """The same grid with int8 tables and one float scale per feature column (rounded after training)."""
+
+    def __init__(self, enc, clip_pct=99.99):
+        nn.Module.__init__(self)
+        self.res, self.size, self.dense, self.out_dim = enc.res, enc.size, enc.dense, enc.out_dim
+        g = torch.Generator().manual_seed(0)
+        for i, t in enumerate(enc.tables):
+            w = t.detach()
+            some = w if len(w) <= 1_000_000 else w[torch.randint(len(w), (1_000_000,), generator=g)]
+            top = some.abs().max(0).values if clip_pct >= 100 else some.abs().quantile(clip_pct / 100, dim=0)
+            scale = (top / 127).clamp_min(1e-12)  # values beyond the clip percentile are clamped
+            self.register_buffer(f"table{i}", (w / scale).round().clamp(-127, 127).to(torch.int8))
+            self.register_buffer(f"scale{i}", scale)
+
+    def rows(self, i, idx):  # Gather, then Cast and Mul
+        return torch.nn.functional.embedding(idx, getattr(self, f"table{i}")).float() * getattr(self, f"scale{i}")
+
+
+def export(model, out, half=False, zip_level=1, check_points=None, int8=False, labels=None):
+    """Write out/model.onnx and out/submission.zip. Returns sizes, the agreement with `model` on check_points
+    and, with `labels` for those points, the accuracy of the ONNX file itself."""
     cpu = copy.deepcopy(model).cpu().eval()
     ref = cpu
-    if half:
-        ref = copy.deepcopy(cpu)
-        cpu.encoder = HalfGrid(cpu.encoder)
+    if half or int8:
+        ref = copy.copy(cpu)  # keeps the float32 encoder; the tables are shared, not copied
+        ref._modules = dict(cpu._modules)
+        cpu.encoder = Int8Grid(cpu.encoder) if int8 else HalfGrid(cpu.encoder)
     path = out / "model.onnx"
     torch.onnx.export(
         cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
@@ -65,7 +89,8 @@ def export(model, out, half=False, zip_level=1, check_points=None):
     strip(path)
     with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=zip_level) as zf:
         zf.write(path, arcname="model.onnx")
-    res = {"onnx_mb": path.stat().st_size / 1e6, "zip_mb": (out / "submission.zip").stat().st_size / 1e6, "half": half}
+    res = {"onnx_mb": path.stat().st_size / 1e6, "zip_mb": (out / "submission.zip").stat().st_size / 1e6,
+           "tables": "int8" if int8 else "float16" if half else "float32"}
     if check_points is not None:
         import onnxruntime as ort
 
@@ -78,6 +103,8 @@ def export(model, out, half=False, zip_level=1, check_points=None):
             want = ref(x)
         res["onnx_agreement"] = float((got.argmax(1) == want.argmax(1)).float().mean())
         res["onnx_max_logit_diff"] = float((got - want).abs().max())
+        if labels is not None:
+            res["onnx_acc_check_points"] = float((got.argmax(1) == labels.cpu()).float().mean())
     return res
 
 
@@ -85,6 +112,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--init", required=True, help="student run out dir with model.pt and metrics.json")
     ap.add_argument("--half", action="store_true")
+    ap.add_argument("--int8", action="store_true")
     ap.add_argument("--zip-level", type=int, default=1)
     a = ap.parse_args()
     init = Path(a.init).expanduser()
@@ -95,7 +123,7 @@ def main():
     model.load_state_dict(torch.load(init / "model.pt", map_location="cpu"))
     g = torch.Generator().manual_seed(0)
     pts = torch.stack((torch.rand(200_000, generator=g) * 360 - 180, torch.rand(200_000, generator=g) * 140 - 60), dim=1)
-    res = {"run_id": os.environ.get("RUN_ID"), "init": str(init), **export(model, out, a.half, a.zip_level, pts)}
+    res = {"run_id": os.environ.get("RUN_ID"), "init": str(init), **export(model, out, a.half, a.zip_level, pts, int8=a.int8)}
     print(json.dumps(res, indent=2))
     (out / "metrics.json").write_text(json.dumps(res, indent=2))
 
