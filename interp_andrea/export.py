@@ -72,14 +72,18 @@ class Int8Grid(HalfGrid):
 
 
 def export(model, out, half=False, zip_level=1, check_points=None, int8=False, labels=None):
-    """Write out/model.onnx and out/submission.zip. Returns sizes, the agreement with `model` on check_points
-    and, with `labels` for those points, the accuracy of the ONNX file itself."""
-    cpu = copy.deepcopy(model).cpu().eval()
-    ref = cpu
+    """Write out/model.onnx and out/submission.zip. Moves `model` to the CPU (no second copy of a huge model).
+
+    Returns sizes and, on check_points, how often the exported tables give the class `model` gives, the largest
+    logit difference and (with `labels`) the accuracy: for the PyTorch module with the stored tables, and for the
+    ONNX file itself where onnxruntime is installed.
+    """
+    ref = model.cpu().eval()
+    cpu = ref
     if half or int8:
-        ref = copy.copy(cpu)  # keeps the float32 encoder; the tables are shared, not copied
-        ref._modules = dict(cpu._modules)
-        cpu.encoder = Int8Grid(cpu.encoder) if int8 else HalfGrid(cpu.encoder)
+        cpu = copy.copy(ref)  # shares everything but the encoder with `ref`
+        cpu._modules = dict(ref._modules)
+        cpu.encoder = Int8Grid(ref.encoder) if int8 else HalfGrid(ref.encoder)
     path = out / "model.onnx"
     torch.onnx.export(
         cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
@@ -91,22 +95,29 @@ def export(model, out, half=False, zip_level=1, check_points=None, int8=False, l
         zf.write(path, arcname="model.onnx")
     res = {"onnx_mb": path.stat().st_size / 1e6, "zip_mb": (out / "submission.zip").stat().st_size / 1e6,
            "tables": "int8" if int8 else "float16" if half else "float32"}
+    if check_points is None:
+        return res
+    x = check_points.cpu().float()
+    y = None if labels is None else labels.cpu()
+
+    def compare(key, got):
+        res[f"{key}_agreement"] = float((got.argmax(1) == want.argmax(1)).float().mean())
+        res[f"{key}_max_logit_diff"] = float((got - want).abs().max())
+        if y is not None:
+            res[f"{key}_acc_check_points"] = float((got.argmax(1) == y).float().mean())
+
+    with torch.inference_mode():
+        want = torch.cat([ref(a) for a in x.split(2**18)])
+        compare("stored_tables", torch.cat([cpu(a) for a in x.split(2**18)]))
     try:
         import onnxruntime as ort
     except ImportError:  # not installed on MARVIN: check the file on a PC with scripts/submit.py check
-        ort, res["onnx_check"] = None, "skipped: onnxruntime is not installed"
-    if check_points is not None and ort is not None:
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = 4
-        sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
-        x = check_points.cpu().float()
-        got = torch.from_numpy(sess.run(["logits"], {"coords": x.numpy()})[0])
-        with torch.inference_mode():
-            want = ref(x)
-        res["onnx_agreement"] = float((got.argmax(1) == want.argmax(1)).float().mean())
-        res["onnx_max_logit_diff"] = float((got - want).abs().max())
-        if labels is not None:
-            res["onnx_acc_check_points"] = float((got.argmax(1) == labels.cpu()).float().mean())
+        res["onnx_check"] = "skipped: onnxruntime is not installed"
+        return res
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = 4
+    sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+    compare("onnx", torch.cat([torch.from_numpy(sess.run(["logits"], {"coords": a.numpy()})[0]) for a in x.split(2**18)]))
     return res
 
 
