@@ -35,7 +35,7 @@ Every hash-grid config tried, good or bad, so nobody repeats it. Name `TxLyFz` =
 | **T16L14F8** | 4.53 M | 0 | **int8 QAT: 0, 3.153** (seed 1: 0, 3.154) | **Best so far** |
 | T16L16F8 + L1 1e-2 | 5.17 M | 12 | int8 QAT: 0, 3.517 | L1 −3 %; still above T16L14F8 |
 | T16L16F8 | 5.17 M | 0 | int8: 0, 3.617 (seed 1: 3.613; trained past 0: 3.616); finest 16384: 0, 3.957; 7 bit: 35 (hard QAT: 9); 6 bit: 6–8 k (clip 99.9 / 99.5 + hard QAT: 86 / **1**, 3.000 / 3.125); 5 bit: 241 k | int8 works; fewer bits fail |
-| T16L13F8 + L1 1e-2 | 4.17 M | 7 | int8 QAT: 6, 2.909 | Close; needs fp32 E = 0 first |
+| T16L13F8 + L1 1e-2 | 4.17 M | 7 | int8 QAT: 6, 2.909; L1 3e-3 through int8 (60k): **0, 2.853** | L1 3e-3 + training through int8 works |
 | T16L13F8 (base 8 / base 16) | 4.17 M | **0 / 0** (45k steps + hard batches) | int8 hard QAT: 46, 2.935 / **0, 3.233**; trained through int8 from 50 % (`--qat-from 0.5`): 1, 2.921 (int8 export adds 0 errors); **+10k hard int8 QAT: 0, 2.921 (best)**; seed 1: 0 straight from training, 2.924 (reproducible); **60k steps: 0, 2.911 (best)** | Base 16 compresses worse; training through int8 closes the int8 gap. 7 bit through training: 20,801 at 83 % (fails) |
 | T16L14F8 + L1 1e-2 | 4.53 M | 8 | int8 QAT: 2, 3.110 | L1 costs fp32 errors at this size |
 | T16L14F8 trained through int8 (`--qat-from 0.5`, 45k, hard batches) | 4.53 M | 0 | int8 export: 0, 3.163 (no QAT step) | Same size as the plain route (3.153); saves the QAT step |
