@@ -17,7 +17,7 @@ The team is **Andrea** (Mac) and **Ananda** (own PC). Each person runs agents on
 2. `git pull --rebase --autostash`.
 3. Read [STATUS.md](STATUS.md): decisions, your lane, best results. Then both files in [team/](team/): yours first, then the other person's.
 4. Read the documents your task touches (listed in [README.md](README.md)). For the rules, data or interface, read [docs/challenge.md](docs/challenge.md). Before trying an idea, check [docs/ideas.md](docs/ideas.md) and both notes files: it may already be done or running.
-5. Pull and reread STATUS.md and the other notes file before answering any question about progress or next steps. The other PC may have pushed since.
+5. Pull and reread STATUS.md and the other notes file before answering any question about progress or next steps. The other PC may have pushed since. For where the other teams stand, read the live leaderboard ([docs/challenge.md](docs/challenge.md), "Sources").
 
 ## 2. Write things down as you go
 

@@ -14,4 +14,4 @@ Uploads are scored publicly and may be limited. Only the uploader named in STATU
 5. Upload: `uv run python scripts/submit.py upload <file> --name "<name>" --confirm "<name>" [--comment "..."]`. Put the method, run ID and commit hash in `--comment` (only our team sees it); the name stays neutral. The commit hash also goes in the name until the organizers say where it belongs (docs/challenge.md, open question 8). Run it in the background; it waits for the score (up to 30 minutes).
 6. Put the result in the new SUBMISSIONS.md row, and in STATUS.md "Best results" if it is a new best. Commit and push. Notify your human with the score if they are not watching.
 
-`uv run python scripts/submit.py scores` lists all our scored submissions. If the script says there is no token, ask your human to run `uv run hf auth login` once.
+`uv run python scripts/submit.py scores` lists all our scored submissions. For all teams' scores, read the public leaderboard JSON (link and fields: docs/challenge.md, "Sources"). If the script says there is no token, ask your human to run `uv run hf auth login` once.

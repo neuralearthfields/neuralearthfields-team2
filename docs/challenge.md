@@ -11,7 +11,7 @@ Current: official rules from the event slides (7 December 2026) added; evaluator
 - Starter: <https://github.com/neuralearthfields/neuralearthfields-starter> (one commit, 17 November 2026; uv, torch 2.14, Lightning).
 - Event slides, 7 Dec 12:00 (60 pages, `20261207_Hackathon.pdf`, shared by the organizers; not in this repo). The official rules (slide 27). Cited below as "slides 7 Dec".
 - Online kickoff slides, 26 Nov (shared by the organizers; not in this repo). Partly out of date (see "P" below).
-- Leaderboard and submission site: <https://huggingface.co/spaces/taylor-geospatial/neural-earth-fields-competition> (slides 7 Dec, slide 25).
+- **Leaderboard** (all teams, both awards) and submission site: <https://huggingface.co/spaces/taylor-geospatial/neural-earth-fields-competition> (slides 7 Dec, slide 25). Agents read it as JSON, no login needed: `curl -s https://taylor-geospatial-neural-earth-fields-competition.hf.space/nef/leaderboards.json` gives `points` (every scored entry: team, name, size_mb, errors, efficiency, interpolator, `submitted` in **UTC**) and the ranked lists `efficiency` and `interpolator`. Check it before choosing what to try next; latest snapshot under "Reference numbers".
 
 ## Official rules (slides 7 Dec, slide 27, **confirmed**)
 
