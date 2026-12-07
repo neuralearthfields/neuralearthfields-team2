@@ -73,7 +73,7 @@ Input longitude and latitude; output a score for each of 11 land-cover classes. 
 
 - Only accounts allowlisted and assigned to a team (1–2 members). Each submission has a unique name (≤ 64 characters) and must be logged against the Git commit that produced it.
 - Winners give their commit; organizers retrain and expect scores "within a sensible margin". **Our training must be reproducible from the repo.**
-- Cutoff: **09:00 on 8 December** (slides 7 Dec). Daily limit: not given.
+- Cutoff: **09:00 on 8 December** (slides 7 Dec). Daily limit: **200 uploads per day** (**confirmed**: server reply to our first upload, 7 Dec 18:12, "199 submissions remaining today").
 - Each submission must carry the commit hash from the team repository (rule 3).
 - Hugging Face account `andrea-federici` is allowlisted (**confirmed** 4 Dec). Upload, polling and score format are in `scripts/submit.py` (from the starter notebook and the Space code).
 
