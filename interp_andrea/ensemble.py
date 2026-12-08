@@ -93,20 +93,28 @@ def main():
                         e = t.external_data.add()
                         e.key, e.value = key, val
                 inits.append(t)
-            nodes.append(helper.make_node("Identity", ["coords"], [p + "coords"], name=p + "in"))
+            if boxes:
+                # Points outside this model's slice are sent to one fixed point of the slice before the grid is read:
+                # their logits are multiplied by 0 below anyway, and so every point reads only its own slice's tables
+                # (six models on every point cost about 6 times the table reads and CPU time).
+                inits.append(helper.make_tensor(p + "lo", onnx.TensorProto.FLOAT, [], [float(boxes[k][0])]))
+                inits.append(helper.make_tensor(p + "hi", onnx.TensorProto.FLOAT, [], [float(boxes[k][1])]))
+                inits.append(helper.make_tensor(p + "park", onnx.TensorProto.FLOAT, [1, 2],
+                                                [float(a.boxes[2 * k] + a.boxes[2 * k + 1]) / 2, 0.0]))
+                nodes += [helper.make_node("GreaterOrEqual", ["lon", p + "lo"], [p + "ge"], name=p + "ge_n"),
+                          helper.make_node("Less", ["lon", p + "hi"], [p + "lt"], name=p + "lt_n"),
+                          helper.make_node("And", [p + "ge", p + "lt"], [p + "in"], name=p + "and_n"),
+                          helper.make_node("Unsqueeze", [p + "in", "box_axis"], [p + "inb"], name=p + "unsqb_n"),
+                          helper.make_node("Where", [p + "inb", "coords", p + "park"], [p + "coords"], name=p + "park_n")]
+            else:
+                nodes.append(helper.make_node("Identity", ["coords"], [p + "coords"], name=p + "in"))
             nodes.extend(m.graph.node)
             if w[k] != 1.0:
                 inits.append(helper.make_tensor(p + "w", onnx.TensorProto.FLOAT, [], [w[k]]))
                 nodes.append(helper.make_node("Mul", [p + "logits", p + "w"], [p + "scaled"], name=p + "mul"))
             if boxes:  # this model counts only inside its longitude slice
                 src = p + ("logits" if w[k] == 1.0 else "scaled")
-                inits.append(helper.make_tensor(p + "lo", onnx.TensorProto.FLOAT, [], [float(boxes[k][0])]))
-                inits.append(helper.make_tensor(p + "hi", onnx.TensorProto.FLOAT, [], [float(boxes[k][1])]))
-                nodes += [helper.make_node("GreaterOrEqual", ["lon", p + "lo"], [p + "ge"], name=p + "ge_n"),
-                          helper.make_node("Less", ["lon", p + "hi"], [p + "lt"], name=p + "lt_n"),
-                          helper.make_node("And", [p + "ge", p + "lt"], [p + "in"], name=p + "and_n"),
-                          helper.make_node("Cast", [p + "in"], [p + "inf"], to=onnx.TensorProto.FLOAT, name=p + "cast_n"),
-                          helper.make_node("Unsqueeze", [p + "inf", "box_axis"], [p + "mask"], name=p + "unsq_n"),
+                nodes += [helper.make_node("Cast", [p + "inb"], [p + "mask"], to=onnx.TensorProto.FLOAT, name=p + "cast_n"),
                           helper.make_node("Mul", [src, p + "mask"], [p + "gated"], name=p + "gate_n")]
             del m
     ir, opsets, vin, vout = first
