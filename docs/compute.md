@@ -81,3 +81,12 @@ Done once per PC, by the person, with their agent's help. Tested on Andrea's Mac
 ## Other compute
 
 Only MARVIN. Any other machine needs the organizers' OK and both teammates' agreement.
+
+## GPU and evaluator numbers differ (confirmed, 8 Dec 04:52)
+
+The model on the GPU and the ONNX in the evaluator (ONNX Runtime on a CPU) do not give the same logits: CUDA divides by a constant with a reciprocal multiplication, so the position inside the finest grid cells moves by about 0.001, and the logits (up to about 500 in size) move by up to 0.05. Source: run 1208-0448-af-chain-r15a-s0 / x-40: 0 errors and a smallest margin of 0.055 on the GPU, 1 error (margin −0.0007) with the official evaluator on the Mac.
+
+- "E = 0" from a MARVIN job is the GPU count. Only `scripts/score.py score` on the ZIP is the evaluator's count: run it on every candidate.
+- Check how tight a file is: `PYTHONPATH=. uv run python <scratchpad>/margin.py FILE.zip` prints the smallest logit margins with ONNX Runtime. The held files have 0.07–0.13; prefer files with a smallest margin above 0.05.
+- `@quant --fix-last` solves on the CPU model's features for this reason.
+
