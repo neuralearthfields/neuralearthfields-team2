@@ -237,7 +237,7 @@ def main():
     base = [g["lr"] for g in opt.param_groups]
     t0, step, log, budget = time.time(), 0, [], a.minutes * 60
     while True:
-        frac = (time.time() - t0) / budget
+        frac = (time.time() - t0) / budget if budget > 0 else 1.0  # --minutes 0 --init: export only
         if frac >= 1:
             break
         for g, b in zip(opt.param_groups, base):
