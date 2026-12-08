@@ -73,6 +73,83 @@ class Int8Grid(HalfGrid):
         return torch.nn.functional.embedding(idx, getattr(self, f"table{i}")).float() * getattr(self, f"scale{i}")
 
 
+def kmeans16(x, iters=50):
+    """16 values that store the numbers in x with the least squared error (1-D k-means), sorted."""
+    x = x.float().sort().values
+    live = x[x.abs() > 1e-3 * x.std()]  # entries no training point touched sit at about 0: one value serves them
+    live = live if len(live) >= 15 else x
+    cen = torch.cat((live[((torch.arange(15) + 0.5) / 15 * len(live)).long()], x.new_zeros(1))).sort().values
+    for _ in range(iters):
+        a = torch.bucketize(x, (cen[1:] + cen[:-1]) / 2)
+        tot = torch.zeros(16).index_add_(0, a, x)
+        cnt = torch.zeros(16).index_add_(0, a, torch.ones_like(x))
+        cen = torch.where(cnt > 0, tot / cnt.clamp_min(1), cen).sort().values
+    return cen
+
+
+class PackedGrid(nn.Module):
+    """Inference grid of the largest students: int8 tables, and with bits4 the hashed tables as 4-bit codes.
+
+    A hashed table (two features per entry) is then one byte per entry: two 4-bit codes, each the index of one
+    of 16 learned values for its feature column (k-means on the trained values; the int8 model keeps its
+    held-out accuracy to 0.06 points when stored this way, 1208-0332-af-sat-stu-all10). The graph reads the
+    byte with Gather, splits it with Div and Mod and reads the two values with Gather: still a learned grid.
+    Also stores the tables of a regional encoder (interp_andrea.models.RegionGrid) with its column offsets.
+    """
+
+    def __init__(self, enc, bits4=True, clip_pct=99.99):
+        super().__init__()
+        self.res, self.size, self.dense, self.out_dim = enc.res, enc.size, enc.dense, enc.out_dim
+        self.off, self.width = getattr(enc, "off", None), getattr(enc, "width", None)
+        self.packed = []
+        g = torch.Generator().manual_seed(0)
+        for i, t in enumerate(enc.tables):
+            w = t.detach()
+            some = w if len(w) <= 2_000_000 else w[torch.randint(len(w), (2_000_000,), generator=g)]
+            self.packed.append(bool(bits4 and not self.dense[i]))
+            if self.packed[i]:
+                assert w.shape[1] == 2, "4-bit packing needs two features per entry"
+                books = [kmeans16(some[:, c]) for c in range(2)]
+                codes = [torch.cat([torch.bucketize(a.contiguous(), (b[1:] + b[:-1]) / 2).to(torch.uint8)
+                                    for a in w[:, c].split(2**25)]) for c, b in enumerate(books)]
+                self.register_buffer(f"table{i}", (codes[0] * 16 + codes[1])[:, None])
+                self.register_buffer(f"book{i}", torch.stack(books))
+            else:
+                top = some.abs().max(0).values if clip_pct >= 100 else some.abs().quantile(clip_pct / 100, dim=0)
+                scale = (top / 127).clamp_min(1e-12)
+                self.register_buffer(f"table{i}", (w / scale).round().clamp(-127, 127).to(torch.int8))
+                self.register_buffer(f"scale{i}", scale)
+
+    def forward(self, coords):
+        u = (coords[:, 0] + 180) / 360
+        v = (coords[:, 1] + 90) / 180
+        out = []
+        for i, (r, size, dense) in enumerate(zip(self.res, self.size, self.dense)):
+            x, y = u * (2 * r), v * r
+            x0, y0 = x.floor(), y.floor()
+            fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+            xi, yi = x0.long(), y0.long().clamp(0, r - 1)
+            xs = torch.stack((xi, xi + 1, xi, xi + 1), dim=1)
+            cy = torch.stack((yi, yi, yi + 1, yi + 1), dim=1)
+            if dense and self.off is not None:
+                idx = cy * self.width[i] + (xs - self.off[i]).clamp(0, self.width[i] - 1)
+            elif dense:
+                idx = cy * (2 * r) + xs % (2 * r)
+            else:
+                idx = (xs % (2 * r) * PRIMES[0] + cy * PRIMES[1]) % size
+            w = torch.cat(((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy), dim=1)
+            out.append((w[:, :, None] * self.rows(i, idx)).sum(1))
+        return torch.cat(out, dim=1)
+
+    def rows(self, i, idx):
+        t = torch.nn.functional.embedding(idx, getattr(self, f"table{i}"))
+        if not self.packed[i]:
+            return t.float() * getattr(self, f"scale{i}")
+        b = t[:, :, 0].long()
+        book = getattr(self, f"book{i}")
+        return torch.stack((book[0][b // 16], book[1][b % 16]), dim=2)
+
+
 class Frozen(nn.Module):
     """A finished int8 student read back from its submission.zip, weights fixed.
 
@@ -135,7 +212,7 @@ def inline(path):
     assert path.stat().st_size < 2**31, f"model.onnx is {path.stat().st_size / 2**30:.2f} GiB: over the 2 GiB limit"
 
 
-def export(model, out, half=False, zip_level=1, check_points=None, int8=False, labels=None):
+def export(model, out, half=False, zip_level=1, check_points=None, int8=False, labels=None, bits4=False):
     """Write out/model.onnx and out/submission.zip. Moves `model` to the CPU (no second copy of a huge model).
 
     Returns sizes and, on check_points, how often the exported tables give the class `model` gives, the largest
@@ -147,7 +224,11 @@ def export(model, out, half=False, zip_level=1, check_points=None, int8=False, l
     if half or int8:
         cpu = copy.copy(ref)  # shares everything but the encoder with `ref`
         cpu._modules = dict(ref._modules)
-        cpu.encoder = Int8Grid(ref.encoder) if int8 else HalfGrid(ref.encoder)
+        if bits4 or hasattr(ref.encoder, "off"):  # 4-bit hashed tables, or a regional grid: int8 + optional 4-bit
+            assert int8, "--bits4 and regional models are stored with --int8"
+            cpu.encoder = PackedGrid(ref.encoder, bits4)
+        else:
+            cpu.encoder = Int8Grid(ref.encoder) if int8 else HalfGrid(ref.encoder)
     path = out / "model.onnx"
     torch.onnx.export(
         cpu, (torch.zeros(2, 2),), input_names=["coords"], output_names=["logits"],
@@ -158,7 +239,7 @@ def export(model, out, half=False, zip_level=1, check_points=None, int8=False, l
     with zipfile.ZipFile(out / "submission.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=zip_level) as zf:
         zf.write(path, arcname="model.onnx")
     res = {"onnx_mb": path.stat().st_size / 1e6, "zip_mb": (out / "submission.zip").stat().st_size / 1e6,
-           "tables": "int8" if int8 else "float16" if half else "float32"}
+           "tables": "int8, hashed levels 4-bit" if bits4 else "int8" if int8 else "float16" if half else "float32"}
     if check_points is None:
         return res
     x = check_points.cpu().float()

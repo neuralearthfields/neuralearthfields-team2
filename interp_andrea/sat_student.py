@@ -22,7 +22,7 @@ import torch.nn.functional as F
 
 from overfit.baseline import load
 from interp_andrea.export import Frozen, export
-from interp_andrea.models import build_sparse
+from interp_andrea.models import build_region, build_sparse
 from overfit.models import build
 from interp_andrea.smooth import shift
 
@@ -64,6 +64,10 @@ def parse():
     ap.add_argument("--box", type=float, nargs=2, metavar=("LON0", "LON1"), help="regional model: train and score only "
                     "longitudes LON0 <= lon < LON1. interp_andrea.ensemble --boxes packs the regional models into one ONNX")
     ap.add_argument("--box-pad", type=float, default=0.05, help="degrees of longitude trained beyond each side of --box")
+    ap.add_argument("--dense-max", type=float, default=0, help="with --box: a level is hashed when its slice has more "
+                    "corners than this (default 2^log2t)")
+    ap.add_argument("--bits4", action="store_true", help="store the hashed tables as 4-bit codes (with --int8, two "
+                    "features): half the bytes per entry")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--no-export", action="store_true")
@@ -158,7 +162,10 @@ def main():
     print(f"random points {n_all:,} from {len(parts)} parts, {len(yg):,} on the GPU at a time; true 5 km labels {len(yt):,}; "
           f"held-out {len(yv):,}; load {time.time() - t0:.0f} s", flush=True)
 
-    model = (build_sparse(args) if args.sparse else build(args)).to(dev)
+    assert not args.box or args.sparse, "--box needs --sparse"
+    model = (build_region(args) if args.box else build_sparse(args) if args.sparse else build(args)).to(dev)
+    print("levels (resolution, entries, hashed): " + ", ".join(
+        f"{r}:{n:,}{'' if d else 'h'}" for r, n, d in zip(model.encoder.res, model.encoder.size, model.encoder.dense)), flush=True)
     params = sum(p.numel() for p in model.parameters())
     print(f"{params:,} stored values", flush=True)
     base, full = None, model  # full: what is scored, this model alone or first stage + this model
@@ -250,7 +257,7 @@ def main():
         cpu = xg = yg = tg = None
         gc.collect()
         torch.cuda.empty_cache()
-        metrics.update(export(model, out, args.half, args.zip_level, xv, int8=args.int8, labels=yv))
+        metrics.update(export(model, out, args.half, args.zip_level, xv, int8=args.int8, labels=yv, bits4=args.bits4))
         if args.lean:
             (out / "model.onnx").unlink()  # submission.zip holds it
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
