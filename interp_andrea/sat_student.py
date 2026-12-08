@@ -21,7 +21,7 @@ import torch
 import torch.nn.functional as F
 
 from overfit.baseline import load
-from interp_andrea.export import Frozen, export, kmeans16
+from interp_andrea.export import Frozen, export, kmeans16, load_packed
 from interp_andrea.models import build_region, build_sparse
 from overfit.models import build
 from interp_andrea.smooth import shift
@@ -71,6 +71,8 @@ def parse():
                     "follows the share of the time used): the run ends on time whatever a step costs")
     ap.add_argument("--init", help="run out dir of a student with the same grid options: start from its model.pt "
                     "(a second round, for example on more label sets at a lower rate)")
+    ap.add_argument("--init-zip", help="submission.zip of a student with the same grid options: start from the values "
+                    "it stores (for a run that kept no model.pt)")
     ap.add_argument("--dense-max", type=float, default=0, help="with --box: a level is hashed when its slice has more "
                     "corners than this (default 2^log2t)")
     ap.add_argument("--bits4", action="store_true", help="store the hashed tables as 4-bit codes (with --int8, two "
@@ -178,6 +180,9 @@ def main():
     if args.init:
         model.load_state_dict(torch.load(Path(args.init).expanduser() / "model.pt", map_location=dev))
         print(f"start from {args.init}: held-out {accuracy(model, xv, yv):.4f}", flush=True)
+    if args.init_zip:
+        load_packed(model, Path(args.init_zip).expanduser())
+        print(f"start from {args.init_zip}: held-out {accuracy(model, xv, yv):.4f}", flush=True)
     base, full = None, model  # full: what is scored, this model alone or first stage + this model
     if args.base_zip:
         base = Frozen(Path(args.base_zip).expanduser(), args.base_finest).to(dev).eval()

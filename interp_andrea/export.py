@@ -207,6 +207,57 @@ class Frozen(nn.Module):
         return self.head(self.encoder(coords))
 
 
+def load_packed(model, zip_path):
+    """Set a float student's tables and MLP to the values an exported submission.zip stores (int8 or int8 + 4-bit).
+
+    For a further round of training from a run that kept only its ZIP (sat_student --lean). The 4-bit tables hold two
+    codes per byte; the two 16-value vectors each code indexes are found by following the graph from the table.
+    """
+    import onnx
+    from onnx import numpy_helper
+
+    with zipfile.ZipFile(zip_path) as z:
+        m = onnx.load_model_from_string(z.read("model.onnx"))
+    init = {t.name: t for t in m.graph.initializer}
+    users = {}
+    for nd in m.graph.node:
+        for name in nd.input:
+            users.setdefault(name, []).append(nd)
+
+    def arr(name):
+        return torch.from_numpy(numpy_helper.to_array(init[name]).copy())
+
+    sd = model.state_dict()
+    for key in sd:
+        if key.startswith("head."):
+            assert tuple(init[key].dims) == tuple(sd[key].shape), key
+            sd[key] = arr(key)
+    for i in range(len(model.encoder.tables)):
+        raw = arr(f"encoder.table{i}")
+        if raw.dtype == torch.int8:
+            w = raw.float() * arr(f"encoder.scale{i}")
+        else:
+            books, todo, seen = {}, [(f"encoder.table{i}", None)], set()
+            while todo and len(books) < 2:
+                name, via = todo.pop(0)
+                for nd in users.get(name, []):
+                    v = "div" if nd.op_type == "Div" else "mod" if nd.op_type == "Mod" else via
+                    if (nd.op_type in ("Gather", "GatherND") and nd.input[1] == name and nd.input[0] in init
+                            and list(init[nd.input[0]].dims) == [16]):
+                        books[v] = arr(nd.input[0])
+                        continue
+                    for o in nd.output:
+                        if o not in seen:
+                            seen.add(o)
+                            todo.append((o, v))
+            assert set(books) == {"div", "mod"}, f"level {i}: the two code vectors were not found ({sorted(map(str, books))})"
+            code = raw[:, 0].long()
+            w = torch.stack((books["div"][code // 16], books["mod"][code % 16]), dim=1)
+        assert tuple(w.shape) == tuple(sd[f"encoder.tables.{i}"].shape), (i, w.shape)
+        sd[f"encoder.tables.{i}"] = w.float()
+    model.load_state_dict(sd)
+
+
 def inline(path):
     """The exporter moves the tensors of a model over 1.5 GiB to a side file; put them back: one file is required."""
     side = path.with_name(path.name + ".data")
