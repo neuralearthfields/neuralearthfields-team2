@@ -210,6 +210,7 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--data", default="data")
+    ap.add_argument("--init", default="", help="model.pt of an earlier run with the same sizes: go on training its scores")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -219,6 +220,8 @@ def main():
     tx, ty = load(Path(a.data) / "worldcover_test.parquet")
     x, y, tx, ty = x.to(dev), y.to(dev), tx.to(dev), ty.to(dev)
     net = NoiseNet(a).to(dev)
+    if a.init:
+        net.load_state_dict(torch.load(a.init, map_location=dev))
     n_bits = sum(m.score.numel() for m in list(net.tabs) + list(net.lins))
     print(f"device {dev}, points {len(y):,}, stored bits {n_bits:,} ({n_bits / 8e6:.2f} MB before deflate)", flush=True)
     scores = [m.score for m in list(net.tabs) + list(net.lins)]
