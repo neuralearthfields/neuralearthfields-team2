@@ -36,6 +36,9 @@ CLIP_PCT = 100.0  # set from --clip-pct: scale from this percentile of |w| per c
 
 
 def scale_of(w, qmax):
+    # qmax as a tensor on w's device: on CUDA a division by a Python number is a multiplication by its reciprocal,
+    # one bit away from the division by a tensor, and weights that sit on a rounding boundary then get another code
+    qmax = torch.as_tensor(qmax, dtype=w.dtype, device=w.device)
     a = w.detach().abs()
     top = a.amax(dim=0) if CLIP_PCT >= 100 else torch.quantile(a, CLIP_PCT / 100, dim=0)
     return (top / qmax).clamp_min(1e-12)  # one scale per column
