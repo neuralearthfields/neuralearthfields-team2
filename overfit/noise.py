@@ -211,6 +211,9 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--data", default=os.environ.get("DATA_DIR", "data"))
+    ap.add_argument("--drift", type=float, default=0.0,
+                    help="fewer bits on: every step lowers every score by drift x rate, so a bit stays on only if the data keeps pulling it up")
+    ap.add_argument("--on-start", type=float, default=0.5, help="share of bits that are on at the start")
     ap.add_argument("--init", default="", help="model.pt of an earlier run with the same sizes: go on training its scores")
     a = ap.parse_args()
     out = Path(a.out)
@@ -223,6 +226,10 @@ def main():
     net = NoiseNet(a).to(dev)
     if a.init:
         net.load_state_dict(torch.load(a.init, map_location=dev))
+    elif a.on_start != 0.5:
+        with torch.no_grad():
+            for m in list(net.tabs) + list(net.lins):
+                m.score -= 0.1 * (0.5 - a.on_start)  # scores start in (-0.05, 0.05)
     n_bits = sum(m.score.numel() for m in list(net.tabs) + list(net.lins))
     print(f"device {dev}, points {len(y):,}, stored bits {n_bits:,} ({n_bits / 8e6:.2f} MB before deflate)", flush=True)
     scores = [m.score for m in list(net.tabs) + list(net.lins)]
@@ -242,6 +249,8 @@ def main():
         opt.step()
         with torch.no_grad():
             for s in scores:
+                if a.drift:
+                    s.sub_(a.drift * opt.param_groups[0]["lr"])
                 s.clamp_(-0.1, 0.1)
         step += 1
         if step % 200 == 0:
@@ -249,6 +258,7 @@ def main():
             if step % 2000 == 0:
                 row["errors_5km"] = errors(net, x, y)
                 row["acc_5km"] = round(1 - row["errors_5km"] / len(y), 5)
+                row["share_on"] = round(sum(int(m.bits().sum()) for m in list(net.tabs) + list(net.lins)) / n_bits, 4)
             log.append(row)
             print(json.dumps(row), flush=True)
     torch.save(net.state_dict(), out / "model.pt")
