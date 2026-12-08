@@ -52,7 +52,10 @@ class FakeQuant(nn.Module):
 
     def __init__(self, qmax, mask=None, learn=0, gmax=2.0, device=None):
         super().__init__()
-        self.qmax = qmax
+        if torch.is_tensor(qmax) and qmax.ndim == 0:
+            self.register_buffer("qmax", qmax)  # one number that changes during training (@quant --qmax-anneal)
+        else:
+            self.qmax = qmax
         self.gmax = gmax
         self.register_buffer("mask", mask)  # 1 = keep, 0 = pruned (fixed at 0)
         self.log_gain = nn.Parameter(torch.zeros(learn, device=device)) if learn else None
@@ -161,6 +164,8 @@ def main():
     ap.add_argument("--cosine", action="store_true", help="decay both learning rates to 0 over --qat-steps (a constant rate keeps a floor of errors on grids at their limit)")
     ap.add_argument("--mlp-half", action="store_true", help="store the MLP weights as float16 (fine-tuned through the rounding)")
     ap.add_argument("--qmax-tables", default="", help="largest code per table, comma separated in level order (e.g. 127,127,80,63): coarser steps for the tables that tolerate them (ideas O27); overrides --bits")
+    ap.add_argument("--qmax-anneal", type=int, default=0, help="with --qmax-tables: lower each table's largest code smoothly from --qmax-from to its target over this many fine-tune steps, on the unrounded weights (one jump or several re-roundings add more rounding noise)")
+    ap.add_argument("--qmax-from", type=float, default=127.0, help="largest code at the start of --qmax-anneal (the grid the model is on)")
     ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
     args = ap.parse_args()
     global CLIP_PCT
@@ -199,7 +204,8 @@ def main():
     for i in range(nt):
         mask = prune_mask(model.encoder.tables[i], args.prune_frac)
         masks.append(mask)
-        parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qmaxes[i], mask))
+        q0 = torch.tensor(float(max(args.qmax_from, qmaxes[i])), device=dev) if args.qmax_anneal else qmaxes[i]
+        parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(q0, mask))
     assert not (args.mlp_half and args.mlp_bits), "--mlp-half or --mlp-bits, not both"
     linears = [(f"head.{i}", m) for i, m in enumerate(model.head) if isinstance(m, nn.Linear)]
     if getattr(model, "prior", None) is not None:
@@ -247,7 +253,8 @@ def main():
         model.eval()
         e = errors(model, x, y)
         print(f"after polish: E = {e}", flush=True)
-    if e > 0 and args.qat_steps > 0:
+    if (e > 0 or args.qmax_anneal) and args.qat_steps > 0:
+        fqs = [model.encoder.tables.parametrizations[str(i)][0] for i in range(nt)]
         enc = list(model.encoder.parameters())
         opt = torch.optim.Adam(
             [{"params": enc, "lr": args.lr_enc}, {"params": [p for n, p in model.named_parameters() if not n.startswith("encoder.")], "lr": args.lr}],
@@ -261,6 +268,12 @@ def main():
             if args.cosine:
                 for g, base in zip(opt.param_groups, (args.lr_enc, args.lr)):
                     g["lr"] = base * 0.5 * (1 + math.cos(math.pi * (step - 1) / args.qat_steps))
+            if args.qmax_anneal and step <= args.qmax_anneal:
+                for f, target in zip(fqs, qmaxes):  # geometric path from the start code to the target, exact at the end
+                    start = max(args.qmax_from, target)
+                    f.qmax.fill_(float(target) if step == args.qmax_anneal else start * (target / start) ** (step / args.qmax_anneal))
+                if step == args.qmax_anneal:
+                    best_e = 10 ** 9  # only states on the target codes count
             idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
             loss = F.cross_entropy(fwd(x[idx]), y[idx])
             if args.l1 > 0 and not args.polish_steps:  # keep the tables sparse during a longer fine-tune (as in training)
@@ -274,6 +287,8 @@ def main():
                 model.train()
                 log.append({"step": step, "loss": round(loss.item(), 6), "errors": e, "hard": len(pool), "sec": round(time.time() - t0, 1)})
                 print(log[-1], flush=True)
+                if step < args.qmax_anneal:
+                    continue  # still on the way to the target codes
                 if e < best_e:
                     best_e, best_state = e, copy.deepcopy(model.state_dict())
                 if e == 0:
