@@ -60,6 +60,10 @@ def parse():
     ap.add_argument("--qat-mlp-bits", type=int, default=0,
                     help="under --qat-from, also train the MLP weight matrices through this many bits (export with @quant --mlp-bits); 0 = off")
     ap.add_argument("--qat-qmax-tables", default="", help="with --qat-from: largest code per table, comma separated in level order (overrides --qat-bits); export with the same @quant --qmax-tables")
+    ap.add_argument("--qat-qmax-until", type=float, default=0.0,
+                    help="with --qat-qmax-tables: lower each table's largest code smoothly from --qat-qmax-from at the int8 switch to its "
+                         "target at this fraction of the steps (0 = jump at the switch). The best state is counted from there on")
+    ap.add_argument("--qat-qmax-from", type=float, default=127.0, help="largest code at the int8 switch under --qat-qmax-until")
     ap.add_argument("--learn-step", type=float, default=0.0, help="with --qat-from: learn the quantization step of each table column; this is the weight of the reward for coarser steps (ideas O27)")
     ap.add_argument("--lr-gain", type=float, default=1e-4, help="learning rate of the step gains (--learn-step)")
     ap.add_argument("--gain-max", type=float, default=2.0, help="largest log gain: the largest code is at least qmax * exp(-this)")
@@ -185,6 +189,7 @@ def main():
     fwd = torch.compile(model) if args.compile else model
     best_e, log, t0, pool, gave_up = None, [], time.time(), None, False
     fqs, share = [], []  # learned quantization steps (--learn-step), set at the switch to int8
+    aq, aqf, q_start, q_end = [], [], 0, 0  # smooth lowering of the codes (--qat-qmax-until): (start, target) per table
     every = args.eval_every
     for step in range(1, args.steps + 1):
         if args.qat_from and step == int(args.qat_from * args.steps):
@@ -195,16 +200,22 @@ def main():
             qmax = round(2 ** (args.qat_bits - 1)) - 1
             nt = len(model.encoder.tables)
             qms = [int(v) for v in args.qat_qmax_tables.split(",")] if args.qat_qmax_tables else []
+            q_start, q_end = step, int(args.qat_qmax_until * args.steps) if qms and args.qat_qmax_until > args.qat_from else 0
             assert not qms or len(qms) == nt, f"--qat-qmax-tables needs {nt} numbers"
             for i in range(nt):
                 qm = 2 ** (args.dense_bits - 1) - 1 if extra and args.dense_bits and i == nt - 1 else qmax
                 qm = qms[i] if qms else qm
+                if q_end:  # one number that changes during training
+                    aq.append((max(args.qat_qmax_from, float(qm)), float(qm)))
+                    qm = torch.tensor(aq[-1][0], device=dev)
                 learn = model.encoder.tables[i].shape[1] if args.learn_step else 0
                 parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qm, learn=learn, gmax=args.gain_max, device=dev))
             if args.qat_mlp_bits:
                 for m in mlp_linears(model):
                     parametrize.register_parametrization(m, "weight", FakeQuant(2 ** (args.qat_mlp_bits - 1) - 1))
             tabs = raw_tables(model)
+            if q_end:
+                aqf = [model.encoder.tables.parametrizations[str(i)][0] for i in range(nt)]
             if args.learn_step:
                 fqs = [model.encoder.tables.parametrizations[str(i)][0] for i in range(nt)]
                 share = [t.numel() / sum(t.numel() for t in tabs) for t in tabs]
@@ -214,6 +225,12 @@ def main():
             fwd = torch.compile(model) if args.compile else model
             best_e = None  # errors are now counted on the quantized model
             print(f"step {step}: training through int{args.qat_bits} fake quantization", flush=True)
+        if q_end and q_start < step <= q_end:
+            for f, (a0, b0) in zip(aqf, aq):
+                f.qmax.fill_(b0 if step == q_end else a0 * (b0 / a0) ** ((step - q_start) / (q_end - q_start)))
+            if step == q_end:
+                best_e = None  # errors are now counted on the target codes
+                print(f"step {step}: the largest codes are at their targets", flush=True)
         idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
         if args.aux > 0 and args.prior_levels:
             lg, coarse = fwd(x[idx], True)
@@ -247,7 +264,7 @@ def main():
             print(log[-1], flush=True)
             if fqs:
                 print("gains (bits saved per table):", [round(float(f.log_gain.clamp(0, args.gain_max).mean()) / 0.6931, 2) for f in fqs], flush=True)
-            if best_e is None or e < best_e:
+            if (step >= q_end or step == args.steps) and (best_e is None or e < best_e):
                 best_e = e
                 torch.save(plain_state(model), out / "model.pt")
                 if fqs:
