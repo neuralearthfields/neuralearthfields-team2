@@ -77,6 +77,7 @@ Input longitude and latitude; output a score for each of 11 land-cover classes. 
 - Winners give their commit; organizers retrain and expect scores "within a sensible margin". **Our training must be reproducible from the repo.**
 - Cutoff: **09:00 on 8 December** (slides 7 Dec). Daily limit: **200 uploads per day** (**confirmed**: server reply to our first upload, 7 Dec 18:12, "199 submissions remaining today").
 - Each submission must carry the commit hash from the team repository (rule 3).
+- **Server trouble, 8 Dec from 08:02 (confirmed, our uploads):** seven uploads of a 2.2 GB ZIP between 08:02 and 08:14 were all refused after the full transfer with "Hugging Face Hub is unreachable, please try again later"; a 1.5 MB upload at 08:12 was accepted and scored, and a 2.2 GB upload at 07:19 had worked. Hugging Face's status page shows no incident. Other teams have the same trouble (Andrea, 08:14). Nothing is registered by a refused upload. Andrea paused our uploads at 08:14.
 - Hugging Face account `andrea-federici` is allowlisted (**confirmed** 4 Dec). Upload, polling and score format are in `scripts/submit.py` (from the starter notebook and the Space code).
 
 ## Reference numbers
