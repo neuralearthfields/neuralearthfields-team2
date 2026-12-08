@@ -8,6 +8,8 @@ Training signals:
   * g(e) must match 90 % teacher probabilities + 10 % true labels, at the 5 km training points only;
   * g is first pre-trained on the TRUE features at the 5 km training points (a small 128-dim teacher), then
     fine-tuned on e at a low learning rate.
+  * --detach-class: the class loss trains g only; the location network learns from the feature losses alone, so it
+    cannot memorise labels at the 5 km points (the two parts train side by side, as two stages would).
 So the location network learns WHERE each kind of landscape is (from the dense features) and g turns any landscape
 into a class, also between the labelled points. val5 (the teacher's held-out 10 %) is never trained on: no label,
 no teacher target, no feature target at those points (random points may fall near them, as near any test point).
@@ -108,6 +110,7 @@ def main():
     ap.add_argument("--g-depth", type=int, default=2)
     ap.add_argument("--g-steps", type=int, default=3000, help="pre-training of g on the true features")
     ap.add_argument("--g-lr", type=float, default=1e-4, help="learning rate of g in the main phase (0 = frozen)")
+    ap.add_argument("--detach-class", action="store_true", help="no class gradient into the location network (features only)")
     ap.add_argument("--jitter-km", type=float, default=0.0, help="jitter of the 5 km class points (0: the feature loss there uses the same points)")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--batch", type=int, default=32768, help="5 km points per step")
@@ -120,6 +123,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-rand", type=int, default=0, help="use at most this many random points (0 = all)")
     a = ap.parse_args()
+    assert not (a.detach_class and a.g_lr <= 0), "--detach-class needs --g-lr > 0 (otherwise the class loss trains nothing)"
     data = Path(os.environ.get("DATA_DIR", "data"))
     out = Path(os.environ.get("OUT_DIR", "outputs"))
     out.mkdir(parents=True, exist_ok=True)
@@ -216,6 +220,8 @@ def main():
         i = tr[torch.randint(0, len(tr), (a.batch,), device=dev)]
         xi = jitter(x[i], a.jitter_km)
         e, lo = model.both(xi)
+        if a.detach_class:  # g learns to classify the network's own predicted features; no class gradient into the network
+            lo = model.g(e.detach(), model.coord(lonlat_to_unit(xi)))
         loss_cls = -(target[i] * lo.float().log_softmax(1)).sum(1).mean()
         loss = loss_cls + a.delta * loss_rand
         if a.beta > 0:
