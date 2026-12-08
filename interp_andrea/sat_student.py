@@ -61,6 +61,9 @@ def parse():
                     "model's, so this model learns only what the first one gets wrong. Pack the pair with interp_andrea.ensemble")
     ap.add_argument("--base-finest", type=int, default=65536, help="--finest of the --base-zip student")
     ap.add_argument("--base-weight", type=float, default=1.0, help="factor on the --base-zip student's logits")
+    ap.add_argument("--box", type=float, nargs=2, metavar=("LON0", "LON1"), help="regional model: train and score only "
+                    "longitudes LON0 <= lon < LON1. interp_andrea.ensemble --boxes packs the regional models into one ONNX")
+    ap.add_argument("--box-pad", type=float, default=0.05, help="degrees of longitude trained beyond each side of --box")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--no-export", action="store_true")
@@ -95,6 +98,12 @@ def main():
     perm = torch.randperm(len(y5), generator=torch.Generator().manual_seed(ta.get("split_seed", ta["seed"])))
     n_val = int(len(y5) * ta["val_frac"])
     va, tr = perm[:n_val], perm[n_val:]
+    if args.box:  # regional model: keep its longitude slice (training points with a small margin on both sides)
+        lo, hi = args.box
+        va = va[(x5[va, 0] >= lo) & (x5[va, 0] < hi)]
+        tr = tr[(x5[tr, 0] >= lo - args.box_pad) & (x5[tr, 0] < hi + args.box_pad)]
+        keep5 = ((x5[:, 0] >= lo) & (x5[:, 0] < hi)).to(dev)
+        tx, ty = tx[(tx[:, 0] >= lo) & (tx[:, 0] < hi)], ty[(tx[:, 0] >= lo) & (tx[:, 0] < hi)]
     if args.use_val_labels:
         tr = perm
 
@@ -107,6 +116,9 @@ def main():
         z = np.load(q)
         ok = np.arange(0, len(z["label"]), step_) if args.min_conf <= 0 else np.nonzero(z["conf"] >= args.min_conf * 255)[0][::step_]
         ok = ok[:int(len(ok) * args.keep)]
+        if args.box:
+            lon_ = z["lon"]
+            ok = ok[(lon_[ok] >= args.box[0] - args.box_pad) & (lon_[ok] < args.box[1] + args.box_pad)]
         if args.soft and "top" in z.files:
             t_ = z["top"][ok][:, 1:]  # second class, p1, p2
         elif args.soft:  # older label sets hold only the best class and its probability
@@ -219,7 +231,10 @@ def main():
     if not args.lean:
         torch.save(model.state_dict(), out / "model.pt")
     model.eval()
-    acc5 = accuracy(full, x5.to(dev), y5.to(dev))
+    x5, y5 = x5.to(dev), y5.to(dev)
+    if args.box:
+        x5, y5 = x5[keep5], y5[keep5]
+    acc5 = accuracy(full, x5, y5)
     metrics = {
         "run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "random_points": n_all,
         "scored": "first stage + this model (the export below is this model alone)" if base is not None else "this model",

@@ -45,11 +45,21 @@ def main():
     ap.add_argument("--zips", nargs="+", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--weights", nargs="+", type=float, help="one factor per model on its logits (default 1 each)")
+    ap.add_argument("--boxes", nargs="+", type=float, help="regional models (sat_student --box): LON0 LON1 per model; "
+                    "each model's logits count only where LON0 <= lon < LON1 (the outer edges are opened to all longitudes)")
     ap.add_argument("--zip-level", type=int, default=1)
     ap.add_argument("--check-points", type=int, default=20000)
     a = ap.parse_args()
     w = a.weights or [1.0] * len(a.zips)
     assert len(w) == len(a.zips) >= 2
+    boxes = None
+    if a.boxes:
+        assert len(a.boxes) == 2 * len(a.zips)
+        boxes = [[np.float32(a.boxes[2 * k]), np.float32(a.boxes[2 * k + 1])] for k in range(len(a.zips))]
+        lo_all, hi_all = min(b[0] for b in boxes), max(b[1] for b in boxes)
+        for b in boxes:  # no longitude may fall outside every box
+            b[0] = np.float32(-1e9) if b[0] == lo_all else b[0]
+            b[1] = np.float32(1e9) if b[1] == hi_all else b[1]
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(0)
@@ -62,7 +72,10 @@ def main():
             d = Path(tempfile.mkdtemp(dir=out))
             with zipfile.ZipFile(zp) as z:
                 z.extractall(d)
-            want = want + w[k] * run(d / "model.onnx", x)
+            part = w[k] * run(d / "model.onnx", x)
+            if boxes:
+                part = part * ((x[:, :1] >= boxes[k][0]) & (x[:, :1] < boxes[k][1]))
+            want = want + part
             shutil.rmtree(d)
             p = f"m{k}_"
             m = load_part(zp, out, p)
@@ -85,11 +98,25 @@ def main():
             if w[k] != 1.0:
                 inits.append(helper.make_tensor(p + "w", onnx.TensorProto.FLOAT, [], [w[k]]))
                 nodes.append(helper.make_node("Mul", [p + "logits", p + "w"], [p + "scaled"], name=p + "mul"))
+            if boxes:  # this model counts only inside its longitude slice
+                src = p + ("logits" if w[k] == 1.0 else "scaled")
+                inits.append(helper.make_tensor(p + "lo", onnx.TensorProto.FLOAT, [], [float(boxes[k][0])]))
+                inits.append(helper.make_tensor(p + "hi", onnx.TensorProto.FLOAT, [], [float(boxes[k][1])]))
+                nodes += [helper.make_node("GreaterOrEqual", ["lon", p + "lo"], [p + "ge"], name=p + "ge_n"),
+                          helper.make_node("Less", ["lon", p + "hi"], [p + "lt"], name=p + "lt_n"),
+                          helper.make_node("And", [p + "ge", p + "lt"], [p + "in"], name=p + "and_n"),
+                          helper.make_node("Cast", [p + "in"], [p + "inf"], to=onnx.TensorProto.FLOAT, name=p + "cast_n"),
+                          helper.make_node("Unsqueeze", [p + "inf", "box_axis"], [p + "mask"], name=p + "unsq_n"),
+                          helper.make_node("Mul", [src, p + "mask"], [p + "gated"], name=p + "gate_n")]
             del m
     ir, opsets, vin, vout = first
     vin, vout = onnx.ValueInfoProto.FromString(vin.SerializeToString()), onnx.ValueInfoProto.FromString(vout.SerializeToString())
     vin.name, vout.name = "coords", "logits"
-    parts = [f"m{k}_" + ("logits" if w[k] == 1.0 else "scaled") for k in range(len(w))]
+    parts = [f"m{k}_" + ("gated" if boxes else "logits" if w[k] == 1.0 else "scaled") for k in range(len(w))]
+    if boxes:
+        inits += [helper.make_tensor("box_col", onnx.TensorProto.INT64, [], [0]),
+                  helper.make_tensor("box_axis", onnx.TensorProto.INT64, [1], [1])]
+        nodes.insert(0, helper.make_node("Gather", ["coords", "box_col"], ["lon"], axis=1, name="lon_n"))
     nodes.append(helper.make_node("Sum", parts, ["logits"], name="sum_logits"))
     g = helper.make_graph(nodes, "ensemble", [vin], [vout], initializer=inits)
     model = helper.make_model(g, opset_imports=opsets, ir_version=ir)
