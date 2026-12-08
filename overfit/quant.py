@@ -85,7 +85,7 @@ class FakeQuant(nn.Module):
             return (w / self.step(w)).round().abs().amax(dim=0).clamp_min(1)
 
 
-def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18, threads=2):
+def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18, threads=2, every=100, band=1.0):
     """Fix the last errors by moving only the last layer, kept in fp32 (ideas O30). Everything before it is frozen at its
     stored values, so the logits are linear in what moves: a convex problem with no rounding, solved on all points at once
     (hinge loss on the logit margin, target m0). Keeps the state with the fewest errors, then the largest smallest margin."""
@@ -100,20 +100,31 @@ def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18, threads=2):
     W, b = last.weight.detach().clone().requires_grad_(True), last.bias.detach().clone().requires_grad_(True)
     lr0 = lr_rel * float(W.detach().abs().mean())
     opt = torch.optim.Adam([W, b], lr=lr0)
-    best = None
+
+    def margins(hh, yy):
+        lg = hh @ W.t() + b
+        return lg.gather(1, yy[:, None])[:, 0] - lg.scatter(1, yy[:, None], float("-inf")).amax(1)
+
+    # Only points below the target margin have a gradient, so the steps run on a working set: every point within `band`
+    # of the target at one of the full passes (one every `every` steps). Same updates as full-batch steps, far cheaper.
+    best, S = None, None
     for step in range(steps + 1):
         for g in opt.param_groups:
             g["lr"] = lr0 * 0.5 * (1 + math.cos(math.pi * step / (steps + 1)))
-        lg = h @ W.t() + b
-        mg = lg.gather(1, y[:, None])[:, 0] - lg.scatter(1, y[:, None], float("-inf")).amax(1)
-        e, low = int((mg <= 0).sum()), float(mg.min())
-        if best is None or (e, -low) < best[0]:
-            best = ((e, -low), W.detach().clone(), b.detach().clone())
-        if step % 100 == 0 or step == steps:
-            print({"fix_last": step, "errors": e, "min_margin": round(low, 5), "below_target": int((mg < m0).sum())}, flush=True)
-        if step == steps or (e == 0 and low >= m0):
-            break
-        loss = F.relu(m0 - mg).sum()
+        if step % every == 0 or step == steps:
+            with torch.no_grad():
+                mg = margins(h, y)
+            e, low = int((mg <= 0).sum()), float(mg.min())
+            if best is None or (e, -low) < best[0]:
+                best = ((e, -low), W.detach().clone(), b.detach().clone())
+            idx = (mg < m0 + band).nonzero()[:, 0]
+            S = idx if S is None else torch.unique(torch.cat([S, idx]))
+            hS, yS = h[S], y[S]
+            if step % (10 * every) == 0 or step == steps or (e == 0 and low >= m0):
+                print({"fix_last": step, "errors": e, "min_margin": round(low, 5), "below_target": int((mg < m0).sum()), "working_set": len(S)}, flush=True)
+            if step == steps or (e == 0 and low >= m0):
+                break
+        loss = F.relu(m0 - margins(hS, yS)).sum()
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
