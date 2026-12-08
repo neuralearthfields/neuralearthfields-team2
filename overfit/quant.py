@@ -205,6 +205,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--hard-frac", type=float, default=0.0, help="share of each batch from hard points; 0 = off")
     ap.add_argument("--hard-margin", type=float, default=2.0)
+    ap.add_argument("--hinge", type=float, default=0.0, help="fine-tune with a hinge loss on the logit margin (this target) instead of cross-entropy: "
+                    "points above the target give no gradient, so a repair pass changes few stored values (0 = off)")
     ap.add_argument("--compile", action="store_true", help="torch.compile the QAT step")
     ap.add_argument("--give-up-step", type=int, default=0, help="at this QAT step, stop if errors > --give-up-errors; 0 = off")
     ap.add_argument("--give-up-errors", type=int, default=100)
@@ -347,7 +349,12 @@ def main():
                 if step == args.qmax_anneal:
                     best_e = 10 ** 9  # only states on the target codes count
             idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
-            loss = F.cross_entropy(fwd(x[idx]), y[idx])
+            if args.hinge > 0:  # only points below the margin have a gradient, so only the table entries they use move
+                lg, yy = fwd(x[idx]), y[idx]
+                mg = lg.gather(1, yy[:, None])[:, 0] - lg.scatter(1, yy[:, None], float("-inf")).amax(1)
+                loss = F.relu(args.hinge - mg).sum() / max(1, int((mg < args.hinge).sum()))
+            else:
+                loss = F.cross_entropy(fwd(x[idx]), y[idx])
             if args.l1_codes > 0 and step <= args.l1_codes_until * args.qat_steps:
                 raw = [model.encoder.tables.parametrizations[str(i)].original for i in range(nt)]
                 n_all = sum(w.numel() for w in raw)
