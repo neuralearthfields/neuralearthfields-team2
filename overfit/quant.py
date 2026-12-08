@@ -169,6 +169,11 @@ def main():
     ap.add_argument("--qmax-tables", default="", help="largest code per table, comma separated in level order (e.g. 127,127,80,63): coarser steps for the tables that tolerate them (ideas O27); overrides --bits")
     ap.add_argument("--qmax-anneal", type=int, default=0, help="with --qmax-tables: lower each table's largest code smoothly from --qmax-from to its target over this many fine-tune steps, on the unrounded weights (one jump or several re-roundings add more rounding noise)")
     ap.add_argument("--qmax-from", default="127", help="largest code at the start of --qmax-anneal (the grid the model is on): one number, or one per table, comma separated")
+    ap.add_argument("--l1-codes", type=float, default=0.0,
+                    help="rate penalty in the fine-tune loop (ideas O29): weight of the mean |code| of the stored table values "
+                         "(|w| / the column's step), so values move toward 0 and the file packs smaller at the same largest codes. "
+                         "With it the loop also runs from 0 errors, does not stop at the first 0, and keeps the last state with the fewest errors")
+    ap.add_argument("--l1-codes-until", type=float, default=0.6, help="the rate penalty acts for this fraction of --qat-steps; the rest only repairs")
     ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
     args = ap.parse_args()
     global CLIP_PCT
@@ -259,7 +264,7 @@ def main():
         model.eval()
         e = errors(model, x, y)
         print(f"after polish: E = {e}", flush=True)
-    if (e > 0 or args.qmax_anneal) and args.qat_steps > 0:
+    if (e > 0 or args.qmax_anneal or args.l1_codes) and args.qat_steps > 0:
         fqs = [model.encoder.tables.parametrizations[str(i)][0] for i in range(nt)]
         enc = list(model.encoder.parameters())
         opt = torch.optim.Adam(
@@ -282,6 +287,10 @@ def main():
                     best_e = 10 ** 9  # only states on the target codes count
             idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
             loss = F.cross_entropy(fwd(x[idx]), y[idx])
+            if args.l1_codes > 0 and step <= args.l1_codes_until * args.qat_steps:
+                raw = [model.encoder.tables.parametrizations[str(i)].original for i in range(nt)]
+                n_all = sum(w.numel() for w in raw)
+                loss = loss + args.l1_codes * sum((w.abs() / scale_of(w, f.qmax)).sum() for w, f in zip(raw, fqs)) / n_all
             if args.l1 > 0 and not args.polish_steps:  # keep the tables sparse during a longer fine-tune (as in training)
                 loss = loss + args.l1 * sum(model.encoder.tables.parametrizations[str(i)].original.abs().mean() for i in range(nt))
             opt.zero_grad(set_to_none=True)
@@ -295,9 +304,9 @@ def main():
                 print(log[-1], flush=True)
                 if step < args.qmax_anneal:
                     continue  # still on the way to the target codes
-                if e < best_e:
+                if e < best_e or (args.l1_codes and e == best_e):  # with the rate penalty a later state is a smaller file
                     best_e, best_state = e, copy.deepcopy(model.state_dict())
-                if e == 0:
+                if e == 0 and not (args.l1_codes and step < args.qat_steps):
                     break
                 if args.give_up_step and step >= args.give_up_step and e > args.give_up_errors:
                     print(f"giving up at step {step}: {e} errors", flush=True)
