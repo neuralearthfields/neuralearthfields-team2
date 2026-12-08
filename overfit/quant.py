@@ -47,16 +47,36 @@ def quantize(w, qmax):
 
 
 class FakeQuant(nn.Module):
-    def __init__(self, qmax, mask=None):
+    """qmax: largest code, one number or one per column. learn > 0 (the number of columns): the step of each column is
+    learned (ideas O27): its largest code is qmax * exp(-log_gain), and a larger gain means fewer codes in use."""
+
+    def __init__(self, qmax, mask=None, learn=0, gmax=2.0, device=None):
         super().__init__()
         self.qmax = qmax
+        self.gmax = gmax
         self.register_buffer("mask", mask)  # 1 = keep, 0 = pruned (fixed at 0)
+        self.log_gain = nn.Parameter(torch.zeros(learn, device=device)) if learn else None
+
+    def step(self, w):
+        top = self.qmax * torch.exp(-self.log_gain.clamp(0, self.gmax))  # largest code per column
+        return (w.detach().abs().amax(dim=0) / top).clamp_min(1e-12)
 
     def forward(self, w):
         if self.mask is not None:
             w = w * self.mask
-        q, s = quantize(w, self.qmax)
-        return q * s + (w - w.detach())  # exact int8 values forward, straight-through gradient
+        if self.log_gain is None:
+            q, s = quantize(w, self.qmax)
+            return q * s + (w - w.detach())  # exact int8 values forward, straight-through gradient
+        s = self.step(w)
+        u = w / s
+        return (u + (u.round() - u).detach()) * s  # value s * round(w / s); gradient 1 to w, round(u) - u to the step
+
+    def max_code(self, w):
+        """Largest code per column of the values this module produces (what @quant needs to store them exactly)."""
+        with torch.no_grad():
+            if self.mask is not None:
+                w = w * self.mask
+            return (w / self.step(w)).round().abs().amax(dim=0).clamp_min(1)
 
 
 class FakeHalf(nn.Module):
@@ -140,6 +160,7 @@ def main():
     ap.add_argument("--l1-mlp", type=float, default=0.0, help="polish: L1 weight on the MLP matrices")
     ap.add_argument("--cosine", action="store_true", help="decay both learning rates to 0 over --qat-steps (a constant rate keeps a floor of errors on grids at their limit)")
     ap.add_argument("--mlp-half", action="store_true", help="store the MLP weights as float16 (fine-tuned through the rounding)")
+    ap.add_argument("--qmax-tables", default="", help="largest code per table, comma separated in level order (e.g. 127,127,80,63): coarser steps for the tables that tolerate them (ideas O27); overrides --bits")
     ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
     args = ap.parse_args()
     global CLIP_PCT
@@ -165,6 +186,12 @@ def main():
     qmaxes = [qmax] * nt
     if getattr(model.encoder, "extra", 0) and dbits:
         qmaxes[-1] = 2 ** (dbits - 1) - 1
+    if args.qmax_tables:
+        qmaxes = [int(v) for v in args.qmax_tables.split(",")]
+        assert len(qmaxes) == nt, f"--qmax-tables needs {nt} numbers"
+    elif (init / "qmax.pt").exists():  # trained with learned steps (train --learn-step): the largest code of each column
+        qmaxes = [m.to(dev) for m in torch.load(init / "qmax.pt", map_location=dev)]
+        print("largest code per table (mean over columns):", [round(float(m.mean()), 1) for m in qmaxes], flush=True)
     masks = []
     for i in range(nt):
         mask = prune_mask(model.encoder.tables[i], args.prune_frac)
@@ -233,6 +260,8 @@ def main():
                     g["lr"] = base * 0.5 * (1 + math.cos(math.pi * (step - 1) / args.qat_steps))
             idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
             loss = F.cross_entropy(fwd(x[idx]), y[idx])
+            if args.l1 > 0 and not args.polish_steps:  # keep the tables sparse during a longer fine-tune (as in training)
+                loss = loss + args.l1 * sum(model.encoder.tables.parametrizations[str(i)].original.abs().mean() for i in range(nt))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()

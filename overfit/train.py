@@ -59,6 +59,10 @@ def parse():
     ap.add_argument("--qat-bits", type=float, default=8, help="may be fractional: 7.66 gives codes in [-100, 100]")
     ap.add_argument("--qat-mlp-bits", type=int, default=0,
                     help="under --qat-from, also train the MLP weight matrices through this many bits (export with @quant --mlp-bits); 0 = off")
+    ap.add_argument("--qat-qmax-tables", default="", help="with --qat-from: largest code per table, comma separated in level order (overrides --qat-bits); export with the same @quant --qmax-tables")
+    ap.add_argument("--learn-step", type=float, default=0.0, help="with --qat-from: learn the quantization step of each table column; this is the weight of the reward for coarser steps (ideas O27)")
+    ap.add_argument("--lr-gain", type=float, default=1e-4, help="learning rate of the step gains (--learn-step)")
+    ap.add_argument("--gain-max", type=float, default=2.0, help="largest log gain: the largest code is at least qmax * exp(-this)")
     ap.add_argument("--qat-clip", type=float, default=100.0, help="scale from this percentile of |w| per column during --qat-from (export with the same @quant --clip-pct)")
     ap.add_argument("--dense-res", type=int, default=0,
                     help="add one never-hashed level with this many lat cells (twice as many in lon), in raster order; 0 = off (ideas O14)")
@@ -180,6 +184,7 @@ def main():
 
     fwd = torch.compile(model) if args.compile else model
     best_e, log, t0, pool, gave_up = None, [], time.time(), None, False
+    fqs, share = [], []  # learned quantization steps (--learn-step), set at the switch to int8
     every = args.eval_every
     for step in range(1, args.steps + 1):
         if args.qat_from and step == int(args.qat_from * args.steps):
@@ -189,13 +194,23 @@ def main():
             Q.CLIP_PCT = args.qat_clip
             qmax = round(2 ** (args.qat_bits - 1)) - 1
             nt = len(model.encoder.tables)
+            qms = [int(v) for v in args.qat_qmax_tables.split(",")] if args.qat_qmax_tables else []
+            assert not qms or len(qms) == nt, f"--qat-qmax-tables needs {nt} numbers"
             for i in range(nt):
                 qm = 2 ** (args.dense_bits - 1) - 1 if extra and args.dense_bits and i == nt - 1 else qmax
-                parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qm))
+                qm = qms[i] if qms else qm
+                learn = model.encoder.tables[i].shape[1] if args.learn_step else 0
+                parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(qm, learn=learn, gmax=args.gain_max, device=dev))
             if args.qat_mlp_bits:
                 for m in mlp_linears(model):
                     parametrize.register_parametrization(m, "weight", FakeQuant(2 ** (args.qat_mlp_bits - 1) - 1))
             tabs = raw_tables(model)
+            if args.learn_step:
+                fqs = [model.encoder.tables.parametrizations[str(i)][0] for i in range(nt)]
+                share = [t.numel() / sum(t.numel() for t in tabs) for t in tabs]
+                opt.add_param_group({"params": [f.log_gain for f in fqs], "lr": args.lr_gain})
+                sched.base_lrs.append(args.lr_gain)  # same schedule as the other groups
+                sched.lr_lambdas.append(sched.lr_lambdas[0])
             fwd = torch.compile(model) if args.compile else model
             best_e = None  # errors are now counted on the quantized model
             print(f"step {step}: training through int{args.qat_bits} fake quantization", flush=True)
@@ -208,6 +223,8 @@ def main():
             loss = F.cross_entropy(fwd(x[idx]), y[idx])
         if args.l1 > 0:
             loss = loss + args.l1 * sum(p.abs().mean() for p in (tabs[:-1] if extra else tabs))
+        if fqs:  # reward for coarser steps: the mean log gain over all stored table values (1 nat = 1.44 bits per value)
+            loss = loss - args.learn_step * sum(w * f.log_gain.clamp(max=args.gain_max).mean() for w, f in zip(share, fqs))
         if extra and (args.tv > 0 or args.l1_dense > 0):
             g = model.encoder.tables[-1]  # current values: the fake-quantized ones once --qat-from is on
             g = g / g.detach().abs().amax(0).clamp_min(1e-12)
@@ -228,9 +245,13 @@ def main():
                 pool, every = hard, args.hard_eval_every
             log.append({"step": step, "loss": round(loss.item(), 5), "errors": e, "hard": len(hard), "sec": round(time.time() - t0, 1)})
             print(log[-1], flush=True)
+            if fqs:
+                print("gains (bits saved per table):", [round(float(f.log_gain.clamp(0, args.gain_max).mean()) / 0.6931, 2) for f in fqs], flush=True)
             if best_e is None or e < best_e:
                 best_e = e
                 torch.save(plain_state(model), out / "model.pt")
+                if fqs:
+                    torch.save([f.max_code(t).cpu() for f, t in zip(fqs, tabs)], out / "qmax.pt")
             if e == 0 and not args.no_stop_at_zero:
                 break
             if args.give_up_errors and step >= args.give_up_at * args.steps and e > args.give_up_errors:
