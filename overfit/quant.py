@@ -85,6 +85,40 @@ class FakeQuant(nn.Module):
             return (w / self.step(w)).round().abs().amax(dim=0).clamp_min(1)
 
 
+def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18):
+    """Fix the last errors by moving only the last layer, kept in fp32 (ideas O30). Everything before it is frozen at its
+    stored values, so the logits are linear in what moves: a convex problem with no rounding, solved on all points at once
+    (hinge loss on the logit margin, target m0). Keeps the state with the fewest errors, then the largest smallest margin."""
+    last = [m for m in model.head if isinstance(m, nn.Linear)][-1]
+    body = model.head[:-1]
+    with torch.no_grad():
+        h = torch.cat([body(model.encoder(a)) for a in x.split(chunk)])
+    W, b = last.weight.detach().clone().requires_grad_(True), last.bias.detach().clone().requires_grad_(True)
+    lr0 = lr_rel * float(W.detach().abs().mean())
+    opt = torch.optim.Adam([W, b], lr=lr0)
+    best = None
+    for step in range(steps + 1):
+        for g in opt.param_groups:
+            g["lr"] = lr0 * 0.5 * (1 + math.cos(math.pi * step / (steps + 1)))
+        lg = h @ W.t() + b
+        mg = lg.gather(1, y[:, None])[:, 0] - lg.scatter(1, y[:, None], float("-inf")).amax(1)
+        e, low = int((mg <= 0).sum()), float(mg.min())
+        if best is None or (e, -low) < best[0]:
+            best = ((e, -low), W.detach().clone(), b.detach().clone())
+        if step % 100 == 0 or step == steps:
+            print({"fix_last": step, "errors": e, "min_margin": round(low, 5), "below_target": int((mg < m0).sum())}, flush=True)
+        if step == steps or (e == 0 and low >= m0):
+            break
+        loss = F.relu(m0 - mg).sum()
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+    with torch.no_grad():
+        last.weight.copy_(best[1])
+        last.bias.copy_(best[2])
+    print(f"fix_last: best state has {best[0][0]} errors, smallest margin {-best[0][1]:.5f}", flush=True)
+
+
 class FakeHalf(nn.Module):
     """Weights rounded to float16 in the forward pass, straight-through gradient."""
 
@@ -173,6 +207,10 @@ def main():
                     help="rate penalty in the fine-tune loop (ideas O29): weight of the mean |code| of the stored table values "
                          "(|w| / the column's step), so values move toward 0 and the file packs smaller at the same largest codes. "
                          "With it the loop also runs from 0 errors, does not stop at the first 0, and keeps the last state with the fewest errors")
+    ap.add_argument("--fix-last", type=int, default=0, help="after the fine-tune loop, if errors are left: this many full-batch steps on the last "
+                    "layer only, which is then stored in fp32 (about 4 kB more for MLP width 128); ideas O30")
+    ap.add_argument("--fix-margin", type=float, default=0.05, help="logit margin the --fix-last steps aim for on every point")
+    ap.add_argument("--fix-lr", type=float, default=1e-3, help="--fix-last step size, relative to the mean |weight| of the last layer")
     ap.add_argument("--keep-last", action="store_true", help="export the state at the end of the fine-tune loop, not the one with the fewest errors "
                     "(a push with --l1-codes at higher rates, to be followed by repair passes)")
     ap.add_argument("--l1-codes-until", type=float, default=0.6, help="the rate penalty acts for this fraction of --qat-steps; the rest only repairs")
@@ -227,7 +265,9 @@ def main():
     for m in halves:
         parametrize.register_parametrization(m, "weight", FakeHalf())
     mlp_qmax = 2 ** (args.mlp_bits - 1) - 1 if args.mlp_bits else 0
-    for _, m in linears if mlp_qmax else []:
+    last_head = [m for m in model.head if isinstance(m, nn.Linear)][-1]
+    qlin = [(n, m) for n, m in linears if not (args.fix_last and m is last_head)]  # --fix-last: the last layer stays fp32
+    for _, m in qlin if mlp_qmax else []:
         parametrize.register_parametrization(m, "weight", FakeQuant(mlp_qmax))
     e_ptq = errors(model, x, y)
     print(f"fp32 E = {e_fp32}, int{args.bits} PTQ E = {e_ptq}", flush=True)
@@ -330,11 +370,14 @@ def main():
             qtables[f"encoder.tables.{i}"] = (q, s)
         for m in halves:
             parametrize.remove_parametrizations(m, "weight", leave_parametrized=True)
-        for i, m in linears if mlp_qmax else []:
+        for i, m in qlin if mlp_qmax else []:
             parametrize.remove_parametrizations(m, "weight", leave_parametrized=False)
             q, s = quantize(m.weight, mlp_qmax)
             m.weight.copy_(q * s)
             qtables[f"{i}.weight"] = (q, s)
+    if args.fix_last and e > 0:
+        fix_last(model, x, y, args.fix_last, args.fix_margin, args.fix_lr)
+        e = errors(model, x, y)
     assert errors(model, x, y) == e
     test_acc = 1 - errors(model, tx, ty) / len(ty)
     torch.save(model.state_dict(), out / "model_q.pt")
