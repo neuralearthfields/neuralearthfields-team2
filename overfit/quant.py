@@ -165,7 +165,7 @@ def main():
     ap.add_argument("--mlp-half", action="store_true", help="store the MLP weights as float16 (fine-tuned through the rounding)")
     ap.add_argument("--qmax-tables", default="", help="largest code per table, comma separated in level order (e.g. 127,127,80,63): coarser steps for the tables that tolerate them (ideas O27); overrides --bits")
     ap.add_argument("--qmax-anneal", type=int, default=0, help="with --qmax-tables: lower each table's largest code smoothly from --qmax-from to its target over this many fine-tune steps, on the unrounded weights (one jump or several re-roundings add more rounding noise)")
-    ap.add_argument("--qmax-from", type=float, default=127.0, help="largest code at the start of --qmax-anneal (the grid the model is on)")
+    ap.add_argument("--qmax-from", default="127", help="largest code at the start of --qmax-anneal (the grid the model is on): one number, or one per table, comma separated")
     ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
     args = ap.parse_args()
     global CLIP_PCT
@@ -200,11 +200,14 @@ def main():
     elif (init / "qmax.pt").exists():  # trained with learned steps (train --learn-step): the largest code of each column
         qmaxes = [m.to(dev) for m in torch.load(init / "qmax.pt", map_location=dev)]
         print("largest code per table (mean over columns):", [round(float(m.mean()), 1) for m in qmaxes], flush=True)
+    froms = [float(v) for v in str(args.qmax_from).split(",")]
+    froms = froms * nt if len(froms) == 1 else froms
+    assert len(froms) == nt, f"--qmax-from needs 1 or {nt} numbers"
     masks = []
     for i in range(nt):
         mask = prune_mask(model.encoder.tables[i], args.prune_frac)
         masks.append(mask)
-        q0 = torch.tensor(float(max(args.qmax_from, qmaxes[i])), device=dev) if args.qmax_anneal else qmaxes[i]
+        q0 = torch.tensor(max(froms[i], float(qmaxes[i])), device=dev) if args.qmax_anneal else qmaxes[i]
         parametrize.register_parametrization(model.encoder.tables, str(i), FakeQuant(q0, mask))
     assert not (args.mlp_half and args.mlp_bits), "--mlp-half or --mlp-bits, not both"
     linears = [(f"head.{i}", m) for i, m in enumerate(model.head) if isinstance(m, nn.Linear)]
@@ -269,8 +272,8 @@ def main():
                 for g, base in zip(opt.param_groups, (args.lr_enc, args.lr)):
                     g["lr"] = base * 0.5 * (1 + math.cos(math.pi * (step - 1) / args.qat_steps))
             if args.qmax_anneal and step <= args.qmax_anneal:
-                for f, target in zip(fqs, qmaxes):  # geometric path from the start code to the target, exact at the end
-                    start = max(args.qmax_from, target)
+                for f, target, start in zip(fqs, qmaxes, froms):  # geometric path from the start code to the target, exact at the end
+                    start = max(start, target)
                     f.qmax.fill_(float(target) if step == args.qmax_anneal else start * (target / start) ** (step / args.qmax_anneal))
                 if step == args.qmax_anneal:
                     best_e = 10 ** 9  # only states on the target codes count
