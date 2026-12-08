@@ -230,6 +230,7 @@ def main():
                          "With it the loop also runs from 0 errors, does not stop at the first 0, and keeps the last state with the fewest errors")
     ap.add_argument("--fix-last", type=int, default=0, help="after the fine-tune loop, if errors are left: this many full-batch steps on the last "
                     "layer only, which is then stored in fp32 (about 4 kB more for MLP width 128); ideas O30")
+    ap.add_argument("--fix-max-errors", type=int, default=300, help="skip the --fix-last solve above this many errors (it clears about 65; the last layer still stays fp32)")
     ap.add_argument("--fix-margin", type=float, default=0.1, help="logit margin the --fix-last steps aim for on every point")
     ap.add_argument("--fix-lr", type=float, default=1e-3, help="--fix-last step size, relative to the mean |weight| of the last layer")
     ap.add_argument("--keep-last", action="store_true", help="export the state at the end of the fine-tune loop, not the one with the fewest errors "
@@ -402,9 +403,11 @@ def main():
             m.weight.copy_(q * s)
             qtables[f"{i}.weight"] = (q, s)
     fixed = False
-    if args.fix_last and e > 0:
+    if args.fix_last and 0 < e <= args.fix_max_errors:
         e = fix_last(model, x, y, args.fix_last, args.fix_margin, args.fix_lr)
         fixed = True
+    elif args.fix_last and e:
+        print(f"fix_last: skipped, {e} errors are more than --fix-max-errors {args.fix_max_errors}", flush=True)
     assert fixed or errors(model, x, y) == e
     test_acc = 1 - errors(model, tx, ty) / len(ty)
     torch.save(model.state_dict(), out / "model_q.pt")
