@@ -58,7 +58,7 @@ Input longitude and latitude; output a score for each of 11 land-cover classes. 
 - One output named `logits`, `float32`, shape `[batch, 11]` with a static 11. Must be finite. Prediction is the argmax; ties go to the lowest index.
 - Standard ONNX domain only. Rejected: custom domains (including `com.microsoft`, so neuralftw's `MatMulNBits` quantization fails), local functions, training graphs, sparse initializers. Must pass `onnx.checker.check_model`.
 - Runs on onnxruntime **1.22.0**, CPU, **1 thread** by default, batches of 8,192. Opset not pinned (starter uses `torch.onnx.export(dynamo=True)`).
-- Upload `.onnx` (≤ 2 GiB), or a ZIP holding `model.onnx` plus at most one `*.data` file at the root, stored or deflated (≤ 4 GiB).
+- Upload `.onnx` (≤ 2 GiB), or a ZIP holding `model.onnx` plus at most one `*.data` file at the root, stored or deflated (≤ 4 GiB, both for the ZIP file and for its unpacked contents; `submission.unpack`). **Confirmed on the server:** T1's `genau-2`, a 3,892.9 MB ZIP, was scored (leaderboard, 8 Dec 03:29 CET).
 - Limits (staging defaults): 600 CPU-seconds and 16 GiB address space for about 6.5 M predictions. **A slow model fails.** Measure single-thread speed before submitting.
 
 ## Scoring
