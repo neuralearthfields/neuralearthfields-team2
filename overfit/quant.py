@@ -117,7 +117,7 @@ def to_int8_onnx(path, tables):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--init", required=True, help="run out/ dir with model.pt and metrics.json")
-    ap.add_argument("--bits", type=int, default=8)
+    ap.add_argument("--bits", type=float, default=8, help="may be fractional: 7.66 gives codes in [-100, 100]")
     ap.add_argument("--qat-steps", type=int, default=20000)
     ap.add_argument("--batch", type=int, default=65536)
     ap.add_argument("--lr", type=float, default=1e-4)
@@ -144,7 +144,7 @@ def main():
     args = ap.parse_args()
     global CLIP_PCT
     CLIP_PCT = args.clip_pct
-    qmax = 2 ** (args.bits - 1) - 1
+    qmax = round(2 ** (args.bits - 1)) - 1
 
     init = Path(args.init).expanduser()
     targs = argparse.Namespace(**json.loads((init / "metrics.json").read_text())["args"])
@@ -225,7 +225,7 @@ def main():
         )
         _, pool = errors_and_pool(model, x, y, args.hard_margin)
         best_e, best_state = e, copy.deepcopy(model.state_dict())
-        fwd = fwd or (torch.compile(model) if args.compile else model)
+        fwd = fwd if fwd is not None else (torch.compile(model) if args.compile else model)  # no `or`: a compiled module has no len()
         model.train()
         for step in range(1, args.qat_steps + 1):
             if args.cosine:

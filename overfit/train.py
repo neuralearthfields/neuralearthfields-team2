@@ -56,7 +56,7 @@ def parse():
     ap.add_argument("--early-errors", type=int, default=0, help="first, looser give-up check (frees the slot of a hopeless run sooner); 0 = off")
     ap.add_argument("--qat-from", type=float, default=0.0,
                     help="from this fraction of --steps on, train through int8 fake quantization of the grid tables; 0 = off")
-    ap.add_argument("--qat-bits", type=int, default=8)
+    ap.add_argument("--qat-bits", type=float, default=8, help="may be fractional: 7.66 gives codes in [-100, 100]")
     ap.add_argument("--qat-mlp-bits", type=int, default=0,
                     help="under --qat-from, also train the MLP weight matrices through this many bits (export with @quant --mlp-bits); 0 = off")
     ap.add_argument("--qat-clip", type=float, default=100.0, help="scale from this percentile of |w| per column during --qat-from (export with the same @quant --clip-pct)")
@@ -187,7 +187,7 @@ def main():
             from overfit import quant as Q
             from overfit.quant import FakeQuant
             Q.CLIP_PCT = args.qat_clip
-            qmax = 2 ** (args.qat_bits - 1) - 1
+            qmax = round(2 ** (args.qat_bits - 1)) - 1
             nt = len(model.encoder.tables)
             for i in range(nt):
                 qm = 2 ** (args.dense_bits - 1) - 1 if extra and args.dense_bits and i == nt - 1 else qmax

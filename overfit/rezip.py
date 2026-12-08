@@ -4,6 +4,7 @@ On int8 grid tables zlib's default match search wastes bits: Z_RLE or Z_FILTERED
 The result is an ordinary deflated ZIP (method 8), written by Python's own zipfile.
 
 Run: python -m overfit.rezip IN.zip|model.onnx OUT.zip [--layout]   (--layout: also store tables column by column where smaller)
+--zopfli: also try the zopfli deflate (needs the zopfli package: uv run --with zopfli python -m overfit.rezip ...).
 """
 
 import sys
@@ -51,12 +52,15 @@ class _Ready:
         return self.stream
 
 
-def write_zip(zip_path, onnx_path):
+def write_zip(zip_path, onnx_path, zopfli=False):
     """Deflated ZIP holding onnx_path as model.onnx, from the smallest of: one strategy for the whole file, or
     the best strategy per section (sparse tables like RLE, dense ones plain Huffman). Returns the choice's name."""
     zip_path, data = Path(zip_path), Path(onnx_path).read_bytes()
     streams = {k: _deflate(data, [(k, len(data))]) for k in STRATEGIES}
     streams["per-section"] = _deflate(data, _plan(data))
+    if zopfli:  # optional package (uv run --with zopfli): a slower, exhaustive deflate, about 0.5 % smaller
+        import zopfli.zlib as zz
+        streams["zopfli"] = zz.compress(data, numiterations=60, blocksplittingmax=0)[2:-4]  # drop the zlib wrapper
     name = min(streams, key=lambda k: len(streams[k]))
     assert zlib.decompress(streams[name], -15) == data
     orig = zipfile._get_compressor  # zipfile has no public way to set the zlib strategy
@@ -105,8 +109,8 @@ def best_layout(path):
 
 
 def main():
-    layout = "--layout" in sys.argv
-    src, dst = (Path(a) for a in sys.argv[1:] if a != "--layout")
+    layout, zopfli = "--layout" in sys.argv, "--zopfli" in sys.argv
+    src, dst = (Path(a) for a in sys.argv[1:] if not a.startswith("--"))
     if src.suffix == ".zip" or layout:
         tmp = dst.with_suffix(".onnx.tmp")
         if src.suffix == ".zip":
@@ -116,10 +120,10 @@ def main():
             tmp.write_bytes(src.read_bytes())
         if layout:
             print(f"tables stored column by column: {best_layout(tmp)}")
-        name = write_zip(dst, tmp)
+        name = write_zip(dst, tmp, zopfli)
         tmp.unlink()
     else:
-        name = write_zip(dst, src)
+        name = write_zip(dst, src, zopfli)
     print(f"{dst}: {dst.stat().st_size / 1e6:.6f} MB (zlib strategy {name}; was {src.stat().st_size / 1e6:.6f} MB)")
 
 
