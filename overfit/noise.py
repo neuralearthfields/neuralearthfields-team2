@@ -12,6 +12,7 @@ Train on this PC (Apple GPU or CUDA):
 import argparse
 import json
 import math
+import os
 import time
 from pathlib import Path
 
@@ -197,7 +198,7 @@ def export(net, a, out, x, y):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", default=os.environ.get("OUT_DIR", "outputs"))
     ap.add_argument("--minutes", type=float, default=35, help="training time; the rates decay to 0 over it")
     ap.add_argument("--levels", type=int, default=12)
     ap.add_argument("--feats", type=int, default=8)
@@ -209,7 +210,7 @@ def main():
     ap.add_argument("--batch", type=int, default=2**16)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--data", default="data")
+    ap.add_argument("--data", default=os.environ.get("DATA_DIR", "data"))
     ap.add_argument("--init", default="", help="model.pt of an earlier run with the same sizes: go on training its scores")
     a = ap.parse_args()
     out = Path(a.out)
