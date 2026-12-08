@@ -168,7 +168,10 @@ def main():
     qmax = round(2 ** (args.bits - 1)) - 1
 
     init = Path(args.init).expanduser()
-    targs = argparse.Namespace(**json.loads((init / "metrics.json").read_text())["args"])
+    src = init  # --init may be an earlier @quant stage (model_q.pt): follow it back to the training run for the model's arguments
+    while not (src / "model.pt").exists():
+        src = Path(json.loads((src / "metrics.json").read_text())["init"])
+    targs = argparse.Namespace(**json.loads((src / "metrics.json").read_text())["args"])
     data = Path(os.environ.get("DATA_DIR", "data"))
     out = Path(os.environ.get("OUT_DIR", "outputs"))
     out.mkdir(parents=True, exist_ok=True)
@@ -178,7 +181,7 @@ def main():
     x, y = (t.to(dev) for t in load(data / targs.train_file))
     tx, ty = (t.to(dev) for t in load(data / targs.test_file))
     model = build(targs).to(dev)
-    model.load_state_dict(torch.load(init / "model.pt", map_location=dev))
+    model.load_state_dict(torch.load(init / ("model.pt" if (init / "model.pt").exists() else "model_q.pt"), map_location=dev))
     model.eval()
     e_fp32 = errors(model, x, y)
     nt = len(model.encoder.tables)

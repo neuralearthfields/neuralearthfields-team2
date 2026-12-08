@@ -33,7 +33,7 @@ def summary_of(d):
 
 def run_spec(out, name, args):
     sub = out / name
-    result = {}
+    result, prev = {}, None
     for i, stage in enumerate(s.strip() for s in args.split("|")):
         d = sub if i == 0 else sub / f"q{i}"
         d.mkdir(parents=True, exist_ok=True)
@@ -44,6 +44,8 @@ def run_spec(out, name, args):
             module = name if "." in name else "overfit." + name  # "@interp_andrea.smooth" = another package
         if i > 0 and "--init" not in words:
             words += ["--init", str(sub)]
+        words = [str(prev) if w == "@prev" else w for w in words]  # "--init @prev": start from the stage before this one
+        prev = d
         cmd = [sys.executable, "-m", module, *words]
         print("start", name, f"stage {i}", " ".join(cmd), flush=True)
         with open(d / "train.log", "w") as log:
