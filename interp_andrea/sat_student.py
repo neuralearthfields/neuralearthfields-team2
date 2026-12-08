@@ -64,6 +64,8 @@ def parse():
     ap.add_argument("--box", type=float, nargs=2, metavar=("LON0", "LON1"), help="regional model: train and score only "
                     "longitudes LON0 <= lon < LON1. interp_andrea.ensemble --boxes packs the regional models into one ONNX")
     ap.add_argument("--box-pad", type=float, default=0.05, help="degrees of longitude trained beyond each side of --box")
+    ap.add_argument("--init", help="run out dir of a student with the same grid options: start from its model.pt "
+                    "(a second round, for example on more label sets at a lower rate)")
     ap.add_argument("--dense-max", type=float, default=0, help="with --box: a level is hashed when its slice has more "
                     "corners than this (default 2^log2t)")
     ap.add_argument("--bits4", action="store_true", help="store the hashed tables as 4-bit codes (with --int8, two "
@@ -168,6 +170,9 @@ def main():
         f"{r}:{n:,}{'' if d else 'h'}" for r, n, d in zip(model.encoder.res, model.encoder.size, model.encoder.dense)), flush=True)
     params = sum(p.numel() for p in model.parameters())
     print(f"{params:,} stored values", flush=True)
+    if args.init:
+        model.load_state_dict(torch.load(Path(args.init).expanduser() / "model.pt", map_location=dev))
+        print(f"start from {args.init}: held-out {accuracy(model, xv, yv):.4f}", flush=True)
     base, full = None, model  # full: what is scored, this model alone or first stage + this model
     if args.base_zip:
         base = Frozen(Path(args.base_zip).expanduser(), args.base_finest).to(dev).eval()
