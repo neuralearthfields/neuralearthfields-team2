@@ -13,7 +13,7 @@ into a class, also between the labelled points. val5 (the teacher's held-out 10 
 no teacher target, no feature target at those points (random points may fall near them, as near any test point).
 Inference: the ONNX takes (lon, lat) only: hash tables and two small MLPs, no satellite data, no lookup.
 
-Run: python -m interp.bottleneck --teacher <sat_teacher out> --rand-tag f1 [--finest-km 1.25 --log2t 22]
+Run: python -m interp.bottleneck --teacher <sat_teacher out> --rand-tag f1 [--finest-km 1.25 --log2t 23]
 Outputs in $OUT_DIR: best.pt, model.onnx, submission.zip, metrics.json.
 """
 
@@ -97,7 +97,7 @@ def main():
     ap.add_argument("--beta", type=float, default=1.0, help="feature loss at the 5 km training points")
     ap.add_argument("--delta", type=float, default=1.0, help="feature loss at the random points")
     ap.add_argument("--levels", type=int, default=16)
-    ap.add_argument("--log2t", type=int, default=22)
+    ap.add_argument("--log2t", type=int, default=23, help="2^23 x 4 features x 16 levels = 1.24 GB ONNX; 2^24 x 4 would pass the 2 GB single-file ONNX limit")
     ap.add_argument("--feats", type=int, default=4)
     ap.add_argument("--coarsest-km", type=float, default=2000.0)
     ap.add_argument("--finest-km", type=float, default=1.25)
