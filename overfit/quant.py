@@ -90,9 +90,12 @@ def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18):
     stored values, so the logits are linear in what moves: a convex problem with no rounding, solved on all points at once
     (hinge loss on the logit margin, target m0). Keeps the state with the fewest errors, then the largest smallest margin."""
     last = [m for m in model.head if isinstance(m, nn.Linear)][-1]
-    body = model.head[:-1]
+    # Features from the CPU model: the ONNX is exported from it, and the evaluator runs on a CPU. The GPU model differs
+    # (CUDA divides by a constant with a reciprocal multiplication, so the position inside the finest cells moves by about
+    # 0.001 and the logits, up to 500 in size, by up to 0.05): a point right by 0.05 on the GPU can be wrong in the evaluator.
+    cpu, xc = copy.deepcopy(model).cpu().eval(), x.cpu()
     with torch.no_grad():
-        h = torch.cat([body(model.encoder(a)) for a in x.split(chunk)])
+        h = torch.cat([cpu.head[:-1](cpu.encoder(a)) for a in xc.split(chunk)]).to(x.device)
     W, b = last.weight.detach().clone().requires_grad_(True), last.bias.detach().clone().requires_grad_(True)
     lr0 = lr_rel * float(W.detach().abs().mean())
     opt = torch.optim.Adam([W, b], lr=lr0)
@@ -117,6 +120,10 @@ def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18):
         last.weight.copy_(best[1])
         last.bias.copy_(best[2])
     print(f"fix_last: best state has {best[0][0]} errors, smallest margin {-best[0][1]:.5f}", flush=True)
+    cpu = copy.deepcopy(model).cpu().eval()
+    e_cpu = errors(cpu, xc, y.cpu())
+    print(f"fix_last: errors on the CPU model {e_cpu}, on the GPU model {errors(model, x, y)}", flush=True)
+    return e_cpu  # the count that matches the evaluator
 
 
 class FakeHalf(nn.Module):
@@ -209,7 +216,7 @@ def main():
                          "With it the loop also runs from 0 errors, does not stop at the first 0, and keeps the last state with the fewest errors")
     ap.add_argument("--fix-last", type=int, default=0, help="after the fine-tune loop, if errors are left: this many full-batch steps on the last "
                     "layer only, which is then stored in fp32 (about 4 kB more for MLP width 128); ideas O30")
-    ap.add_argument("--fix-margin", type=float, default=0.05, help="logit margin the --fix-last steps aim for on every point")
+    ap.add_argument("--fix-margin", type=float, default=0.1, help="logit margin the --fix-last steps aim for on every point")
     ap.add_argument("--fix-lr", type=float, default=1e-3, help="--fix-last step size, relative to the mean |weight| of the last layer")
     ap.add_argument("--keep-last", action="store_true", help="export the state at the end of the fine-tune loop, not the one with the fewest errors "
                     "(a push with --l1-codes at higher rates, to be followed by repair passes)")
@@ -375,10 +382,11 @@ def main():
             q, s = quantize(m.weight, mlp_qmax)
             m.weight.copy_(q * s)
             qtables[f"{i}.weight"] = (q, s)
+    fixed = False
     if args.fix_last and e > 0:
-        fix_last(model, x, y, args.fix_last, args.fix_margin, args.fix_lr)
-        e = errors(model, x, y)
-    assert errors(model, x, y) == e
+        e = fix_last(model, x, y, args.fix_last, args.fix_margin, args.fix_lr)
+        fixed = True
+    assert fixed or errors(model, x, y) == e
     test_acc = 1 - errors(model, tx, ty) / len(ty)
     torch.save(model.state_dict(), out / "model_q.pt")
 
