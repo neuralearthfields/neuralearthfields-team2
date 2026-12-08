@@ -37,7 +37,7 @@ class HashGrid(nn.Module):
     """
 
     def __init__(self, levels=16, feats=2, log2t=19, base=8, finest=4096, dense_res=0, dense_feats=4, gate=False,
-                 table_size=0, equal_area=False):
+                 table_size=0, equal_area=False, table_sizes=""):
         super().__init__()
         # equal_area (ideas O22): the vertical grid axis is sin(lat), so every cell covers the same area
         # and the HEALPix training points are spread evenly over the cells at every latitude.
@@ -45,8 +45,11 @@ class HashGrid(nn.Module):
         t = table_size or 2**log2t  # table_size: any entry count, for steps finer than a power of two
         growth = math.exp((math.log(finest) - math.log(base)) / max(levels - 1, 1))
         self.res = [int(round(base * growth**i)) for i in range(levels)]
-        self.size = [min(t, 2 * r * (r + 1)) for r in self.res]
-        self.dense = [2 * r * (r + 1) <= t for r in self.res]
+        # table_sizes: "0,0,...,92682,92682": an entry count per level, 0 = the common one (more entries on some levels only)
+        ts = [int(v) or t for v in table_sizes.split(",")] if table_sizes else [t] * levels
+        assert len(ts) == levels, f"table_sizes needs {levels} numbers"
+        self.size = [min(ti, 2 * r * (r + 1)) for ti, r in zip(ts, self.res)]
+        self.dense = [2 * r * (r + 1) <= ti for ti, r in zip(ts, self.res)]
         self.tables = nn.ParameterList(
             nn.Parameter(torch.empty(s, feats).uniform_(-1e-4, 1e-4)) for s in self.size
         )
@@ -154,7 +157,8 @@ def build(args):
     elif args.encoder == "hashgrid":
         enc = HashGrid(args.levels, args.feats, args.log2t, args.base, args.finest,
                        getattr(args, "dense_res", 0), getattr(args, "dense_feats", 4), getattr(args, "gate", False),
-                       getattr(args, "table_size", 0), getattr(args, "equal_area", False))
+                       getattr(args, "table_size", 0), getattr(args, "equal_area", False),
+                       getattr(args, "table_sizes", "") or "")
     else:
         raise ValueError(args.encoder)
     return Net(enc, args.width, args.depth, getattr(args, "prior_levels", 0), getattr(args, "prior_gate", False))

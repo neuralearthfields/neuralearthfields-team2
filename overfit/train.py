@@ -33,6 +33,7 @@ def parse():
     ap.add_argument("--feats", type=int, default=2)
     ap.add_argument("--log2t", type=int, default=19)
     ap.add_argument("--table-size", type=int, default=0, help="entries per hashed level, any number (overrides --log2t); 0 = 2^log2t")
+    ap.add_argument("--table-sizes", default="", help="entries per level, comma separated in level order, 0 = the common size (more entries on some levels only)")
     ap.add_argument("--equal-area", action="store_true", help="vertical grid axis sin(lat): every grid cell covers the same area")
     ap.add_argument("--base", type=int, default=8)
     ap.add_argument("--finest", type=int, default=4096)
