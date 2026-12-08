@@ -52,6 +52,8 @@ def parse():
     ap.add_argument("--hard-eval-every", type=int, default=250, help="eval (and refresh the hard pool) this often once hard batches are on")
     ap.add_argument("--give-up-at", type=float, default=0.8, help="fraction of --steps at which --give-up-errors is checked (errors fall late: 0.6 is too early)")
     ap.add_argument("--give-up-errors", type=int, default=0, help="stop (exit 3, no export) if errors are still above this; 0 = off")
+    ap.add_argument("--early-at", type=float, default=0.6, help="fraction of --steps at which --early-errors is checked")
+    ap.add_argument("--early-errors", type=int, default=0, help="first, looser give-up check (frees the slot of a hopeless run sooner); 0 = off")
     ap.add_argument("--qat-from", type=float, default=0.0,
                     help="from this fraction of --steps on, train through int8 fake quantization of the grid tables; 0 = off")
     ap.add_argument("--qat-bits", type=int, default=8)
@@ -234,12 +236,15 @@ def main():
             if args.give_up_errors and step >= args.give_up_at * args.steps and e > args.give_up_errors:
                 gave_up = True
                 break
+            if args.early_errors and step >= args.early_at * args.steps and e > args.early_errors:
+                gave_up = True
+                break
 
     if gave_up:
         metrics = {"run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "errors_5km": best_e,
                    "gave_up": True, "train_seconds": round(time.time() - t0, 1), "log": log}
         (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
-        print(f"gave up at step {step}: {e} errors > {args.give_up_errors}", flush=True)
+        print(f"gave up at step {step}: {e} errors (limits {args.early_errors} at {args.early_at}, {args.give_up_errors} at {args.give_up_at})", flush=True)
         sys.exit(3)
 
     if args.qat_from:
