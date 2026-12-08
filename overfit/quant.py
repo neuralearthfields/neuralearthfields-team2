@@ -132,6 +132,12 @@ def main():
     ap.add_argument("--clip-pct", type=float, default=100.0, help="scale from this percentile of |w| per column; 100 = max")
     ap.add_argument("--prune-frac", type=float, default=0.0, help="zero the smallest |w| share of each table, fixed during QAT")
     ap.add_argument("--dense-bits", type=int, default=-1, help="bits of the extra dense level (train --dense-res); -1 = as trained, 0 = --bits")
+    ap.add_argument("--polish-steps", type=int, default=0,
+                    help="ideas O23: before the repair, this many int8 training steps with L1 on the stored values (--l1, --l1-mlp), rates decaying to 0, to shrink a model that already fits")
+    ap.add_argument("--polish-lr", type=float, default=1e-4)
+    ap.add_argument("--polish-lr-enc", type=float, default=1e-3)
+    ap.add_argument("--l1", type=float, default=0.0, help="polish: L1 weight on the tables (as overfit.train --l1)")
+    ap.add_argument("--l1-mlp", type=float, default=0.0, help="polish: L1 weight on the MLP matrices")
     ap.add_argument("--cosine", action="store_true", help="decay both learning rates to 0 over --qat-steps (a constant rate keeps a floor of errors on grids at their limit)")
     ap.add_argument("--mlp-half", action="store_true", help="store the MLP weights as float16 (fine-tuned through the rounding)")
     ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
@@ -178,6 +184,39 @@ def main():
     print(f"fp32 E = {e_fp32}, int{args.bits} PTQ E = {e_ptq}", flush=True)
 
     log, t0, e = [], time.time(), e_ptq
+    fwd = None
+    if args.polish_steps > 0:
+        tabs = [model.encoder.tables.parametrizations[str(i)].original for i in range(nt)]
+        mats = [m.parametrizations.weight.original if parametrize.is_parametrized(m, "weight") else m.weight for _, m in linears]
+        enc = list(model.encoder.parameters())
+        opt = torch.optim.Adam(
+            [{"params": enc, "lr": args.polish_lr_enc}, {"params": [p for n, p in model.named_parameters() if not n.startswith("encoder.")], "lr": args.polish_lr}],
+            betas=(0.9, 0.99), eps=1e-15,
+        )
+        _, pool = errors_and_pool(model, x, y, args.hard_margin)
+        fwd = torch.compile(model) if args.compile else model
+        model.train()
+        for step in range(1, args.polish_steps + 1):
+            for g, base in zip(opt.param_groups, (args.polish_lr_enc, args.polish_lr)):
+                g["lr"] = base * 0.5 * (1 + math.cos(math.pi * (step - 1) / args.polish_steps))
+            idx = batch_idx(len(y), args.batch, pool, args.hard_frac, dev)
+            loss = F.cross_entropy(fwd(x[idx]), y[idx])
+            if args.l1 > 0:
+                loss = loss + args.l1 * sum(t.abs().mean() for t in tabs)
+            if args.l1_mlp > 0:
+                loss = loss + args.l1_mlp * sum(w.abs().mean() for w in mats)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            if step % 500 == 0 or step == args.polish_steps:
+                model.eval()
+                e, pool = errors_and_pool(model, x, y, args.hard_margin)
+                model.train()
+                log.append({"polish": step, "loss": round(loss.item(), 6), "errors": e, "hard": len(pool), "sec": round(time.time() - t0, 1)})
+                print(log[-1], flush=True)
+        model.eval()
+        e = errors(model, x, y)
+        print(f"after polish: E = {e}", flush=True)
     if e > 0 and args.qat_steps > 0:
         enc = list(model.encoder.parameters())
         opt = torch.optim.Adam(
@@ -186,7 +225,7 @@ def main():
         )
         _, pool = errors_and_pool(model, x, y, args.hard_margin)
         best_e, best_state = e, copy.deepcopy(model.state_dict())
-        fwd = torch.compile(model) if args.compile else model
+        fwd = fwd or (torch.compile(model) if args.compile else model)
         model.train()
         for step in range(1, args.qat_steps + 1):
             if args.cosine:
