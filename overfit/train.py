@@ -65,6 +65,9 @@ def parse():
                     help="with --qat-qmax-tables: lower each table's largest code smoothly from --qat-qmax-from at the int8 switch to its "
                          "target at this fraction of the steps (0 = jump at the switch). The best state is counted from there on")
     ap.add_argument("--qat-qmax-from", type=float, default=127.0, help="largest code at the int8 switch under --qat-qmax-until")
+    ap.add_argument("--l1-codes", type=float, default=0.0,
+                    help="with --qat-from: rate penalty from the int8 switch on (ideas O29): weight of the mean |code| of the table values "
+                         "(|w| / the column's step). Unlike --l1 the network cannot cancel it by shrinking a whole column")
     ap.add_argument("--learn-step", type=float, default=0.0, help="with --qat-from: learn the quantization step of each table column; this is the weight of the reward for coarser steps (ideas O27)")
     ap.add_argument("--lr-gain", type=float, default=1e-4, help="learning rate of the step gains (--learn-step)")
     ap.add_argument("--gain-max", type=float, default=2.0, help="largest log gain: the largest code is at least qmax * exp(-this)")
@@ -190,6 +193,7 @@ def main():
     fwd = torch.compile(model) if args.compile else model
     best_e, log, t0, pool, gave_up = None, [], time.time(), None, False
     fqs, share = [], []  # learned quantization steps (--learn-step), set at the switch to int8
+    fq_all = []  # the tables' fake-quantization modules, set at the switch to int8
     aq, aqf, q_start, q_end = [], [], 0, 0  # smooth lowering of the codes (--qat-qmax-until): (start, target) per table
     every = args.eval_every
     for step in range(1, args.steps + 1):
@@ -215,6 +219,7 @@ def main():
                 for m in mlp_linears(model):
                     parametrize.register_parametrization(m, "weight", FakeQuant(2 ** (args.qat_mlp_bits - 1) - 1))
             tabs = raw_tables(model)
+            fq_all = [model.encoder.tables.parametrizations[str(i)][0] for i in range(nt)]
             if q_end:
                 aqf = [model.encoder.tables.parametrizations[str(i)][0] for i in range(nt)]
             if args.learn_step:
@@ -241,6 +246,8 @@ def main():
             loss = F.cross_entropy(fwd(x[idx]), y[idx])
         if args.l1 > 0:
             loss = loss + args.l1 * sum(p.abs().mean() for p in (tabs[:-1] if extra else tabs))
+        if args.l1_codes > 0 and fq_all:
+            loss = loss + args.l1_codes * sum((w.abs() / Q.scale_of(w, f.qmax)).sum() for w, f in zip(tabs, fq_all)) / sum(w.numel() for w in tabs)
         if fqs:  # reward for coarser steps: the mean log gain over all stored table values (1 nat = 1.44 bits per value)
             loss = loss - args.learn_step * sum(w * f.log_gain.clamp(max=args.gain_max).mean() for w, f in zip(share, fqs))
         if extra and (args.tv > 0 or args.l1_dense > 0):

@@ -173,6 +173,8 @@ def main():
                     help="rate penalty in the fine-tune loop (ideas O29): weight of the mean |code| of the stored table values "
                          "(|w| / the column's step), so values move toward 0 and the file packs smaller at the same largest codes. "
                          "With it the loop also runs from 0 errors, does not stop at the first 0, and keeps the last state with the fewest errors")
+    ap.add_argument("--keep-last", action="store_true", help="export the state at the end of the fine-tune loop, not the one with the fewest errors "
+                    "(a push with --l1-codes at higher rates, to be followed by repair passes)")
     ap.add_argument("--l1-codes-until", type=float, default=0.6, help="the rate penalty acts for this fraction of --qat-steps; the rest only repairs")
     ap.add_argument("--mlp-bits", type=int, default=0, help="store the MLP weight matrices as integers of this many bits, like the tables (0 = off; not with --mlp-half)")
     args = ap.parse_args()
@@ -311,7 +313,8 @@ def main():
                 if args.give_up_step and step >= args.give_up_step and e > args.give_up_errors:
                     print(f"giving up at step {step}: {e} errors", flush=True)
                     break
-        model.load_state_dict(best_state)
+        if not args.keep_last:
+            model.load_state_dict(best_state)
         model.eval()
         e = errors(model, x, y)
 
