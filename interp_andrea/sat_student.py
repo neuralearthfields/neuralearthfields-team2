@@ -21,7 +21,7 @@ import torch
 import torch.nn.functional as F
 
 from overfit.baseline import load
-from interp_andrea.export import Frozen, export
+from interp_andrea.export import Frozen, export, kmeans16
 from interp_andrea.models import build_region, build_sparse
 from overfit.models import build
 from interp_andrea.smooth import shift
@@ -64,6 +64,11 @@ def parse():
     ap.add_argument("--box", type=float, nargs=2, metavar=("LON0", "LON1"), help="regional model: train and score only "
                     "longitudes LON0 <= lon < LON1. interp_andrea.ensemble --boxes packs the regional models into one ONNX")
     ap.add_argument("--box-pad", type=float, default=0.05, help="degrees of longitude trained beyond each side of --box")
+    ap.add_argument("--snap-at", type=float, default=0, help="with --bits4: at this share of the training, set the hashed "
+                    "tables to their 16 stored values per column and freeze them; the other levels and the MLP train on, so "
+                    "they fit the values the file will hold (0 = round only at the export)")
+    ap.add_argument("--minutes", type=float, default=0, help="train for this many minutes instead of --steps (the rate "
+                    "follows the share of the time used): the run ends on time whatever a step costs")
     ap.add_argument("--init", help="run out dir of a student with the same grid options: start from its model.pt "
                     "(a second round, for example on more label sets at a lower rate)")
     ap.add_argument("--dense-max", type=float, default=0, help="with --box: a level is hashed when its slice has more "
@@ -190,14 +195,37 @@ def main():
     warm = min(500, args.steps // 10)
     scheds = [torch.optim.lr_scheduler.LambdaLR(
         o, lambda s: min(1, (s + 1) / warm) * 0.5 * (1 + math.cos(s / args.steps * math.pi))) for o in opts]
+    budget = args.minutes * 60
+    base_lr = [[g["initial_lr"] for g in o.param_groups] for o in opts]
     fwd = torch.compile(model) if args.compile else model
     k = int(args.batch * args.true_frac)
     sub = torch.randint(0, len(yg), (2_000_000,), device=dev)
     sub = sub + (sub % 1024 == 0).long() * (sub + 1 < len(yg)).long()
+    snapped = False
     log, t0 = [], time.time()
     for step in range(1, args.steps + 1):
         if cpu is not None and step % args.refresh == 0:
             fill(step // args.refresh)
+        if args.snap_at > 0 and not snapped and (
+                (time.time() - t0) / budget if budget else step / args.steps) >= args.snap_at:
+            snapped = True
+            with torch.no_grad():
+                for t, d in zip(model.encoder.tables, model.encoder.dense):
+                    if d:
+                        continue
+                    for c in range(t.shape[1]):
+                        col = t.data[:, c]
+                        book = kmeans16(col[torch.randint(len(col), (2_000_000,), device=dev)].cpu()).to(dev)
+                        mid = (book[1:] + book[:-1]) / 2
+                        for i0 in range(0, len(col), 2**25):
+                            col[i0:i0 + 2**25] = book[torch.bucketize(col[i0:i0 + 2**25].contiguous(), mid)]
+                    t.requires_grad_(False)
+            print(f"step {step}: hashed tables set to 16 values per column and frozen", flush=True)
+        if budget:  # the rate follows the time used, not the step count
+            f = min(1, step / warm) * 0.5 * (1 + math.cos(min(1.0, (time.time() - t0) / budget) * math.pi))
+            for o, bl in zip(opts, base_lr):
+                for g, b in zip(o.param_groups, bl):
+                    g["lr"] = b * f
         ig = torch.randint(0, len(yg), (args.batch - k,), device=dev)
         ig = ig + (ig % 1024 == 0).long() * (ig + 1 < len(yg)).long()  # skip the never-trained points
         it = torch.randint(0, len(yt), (k,), device=dev)
@@ -226,10 +254,13 @@ def main():
         for o in opts:
             o.zero_grad(set_to_none=True)
         loss.backward()
-        for o, sc in zip(opts, scheds):
+        for o in opts:
             o.step()
-            sc.step()
-        if step % args.eval_every == 0 or step == args.steps:
+        if not budget:
+            for sc in scheds:
+                sc.step()
+        last = step == args.steps or (budget and time.time() - t0 >= budget)
+        if step % args.eval_every == 0 or last:
             model.eval()
             log.append({"step": step, "loss": round(loss.item(), 4),
                         "acc_heldout_5km": round(accuracy(full, xv, yv), 4),
@@ -240,6 +271,8 @@ def main():
                         "sec": round(time.time() - t0, 1)})
             model.train()
             print(log[-1], flush=True)
+        if last:
+            break
     if not args.lean:
         torch.save(model.state_dict(), out / "model.pt")
     model.eval()

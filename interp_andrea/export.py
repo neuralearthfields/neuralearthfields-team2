@@ -109,7 +109,14 @@ class PackedGrid(nn.Module):
             self.packed.append(bool(bits4 and not self.dense[i]))
             if self.packed[i]:
                 assert w.shape[1] == 2, "4-bit packing needs two features per entry"
-                books = [kmeans16(some[:, c]) for c in range(2)]
+                books = []
+                for c in range(2):
+                    u = torch.unique(some[:, c])
+                    if len(u) <= 16:  # already set to 16 values in training (sat_student --snap-at): keep exactly those
+                        u = torch.unique(w[:, c])
+                        assert len(u) <= 16
+                        u = torch.cat((u, u[-1] + 1 + torch.arange(16 - len(u))))
+                    books.append(u if len(u) == 16 else kmeans16(some[:, c]))
                 codes = [torch.cat([torch.bucketize(a.contiguous(), (b[1:] + b[:-1]) / 2).to(torch.uint8)
                                     for a in w[:, c].split(2**25)]) for c, b in enumerate(books)]
                 self.register_buffer(f"table{i}", (codes[0] * 16 + codes[1])[:, None])
