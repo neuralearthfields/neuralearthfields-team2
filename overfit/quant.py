@@ -85,7 +85,7 @@ class FakeQuant(nn.Module):
             return (w / self.step(w)).round().abs().amax(dim=0).clamp_min(1)
 
 
-def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18):
+def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18, threads=2):
     """Fix the last errors by moving only the last layer, kept in fp32 (ideas O30). Everything before it is frozen at its
     stored values, so the logits are linear in what moves: a convex problem with no rounding, solved on all points at once
     (hinge loss on the logit margin, target m0). Keeps the state with the fewest errors, then the largest smallest margin."""
@@ -93,6 +93,7 @@ def fix_last(model, x, y, steps, m0, lr_rel, chunk=2**18):
     # Features from the CPU model: the ONNX is exported from it, and the evaluator runs on a CPU. The GPU model differs
     # (CUDA divides by a constant with a reciprocal multiplication, so the position inside the finest cells moves by about
     # 0.001 and the logits, up to 500 in size, by up to 0.05): a point right by 0.05 on the GPU can be wrong in the evaluator.
+    torch.set_num_threads(min(torch.get_num_threads(), threads))  # several stages share one job's cores (overfit.multi)
     cpu, xc = copy.deepcopy(model).cpu().eval(), x.cpu()
     with torch.no_grad():
         h = torch.cat([cpu.head[:-1](cpu.encoder(a)) for a in xc.split(chunk)]).to(x.device)
