@@ -9,6 +9,7 @@ Outputs in $OUT_DIR: model.pt, model.onnx, submission.zip, metrics.json.
 """
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -214,6 +215,11 @@ def main():
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
     if not args.no_export:
+        # Free the label arrays first (9 bytes per point, in RAM and on the GPU): the export copies the tables on
+        # the CPU, and a run that kept 80 GB of labels was killed here at its memory limit (1208-0050-af-sat-stu-all8).
+        cpu = xg = yg = tg = None
+        gc.collect()
+        torch.cuda.empty_cache()
         metrics.update(export(model, out, args.half, args.zip_level, xv, int8=args.int8, labels=yv))
         if args.lean:
             (out / "model.onnx").unlink()  # submission.zip holds it
