@@ -21,7 +21,7 @@ import torch
 import torch.nn.functional as F
 
 from overfit.baseline import load
-from interp_andrea.export import export
+from interp_andrea.export import Frozen, export
 from interp_andrea.models import build_sparse
 from overfit.models import build
 from interp_andrea.smooth import shift
@@ -57,6 +57,10 @@ def parse():
     ap.add_argument("--jitter-km", type=float, default=0.0, help="Gaussian noise on training coordinates (km): smoother between grid points")
     ap.add_argument("--focal", type=float, default=0.0, help="focal loss exponent: points the model already gets right weigh "
                     "less, so the hashed tables serve the mixed areas (hard labels only)")
+    ap.add_argument("--base-zip", help="submission.zip of a finished int8 student: its logits are added, fixed, to this "
+                    "model's, so this model learns only what the first one gets wrong. Pack the pair with interp_andrea.ensemble")
+    ap.add_argument("--base-finest", type=int, default=65536, help="--finest of the --base-zip student")
+    ap.add_argument("--base-weight", type=float, default=1.0, help="factor on the --base-zip student's logits")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--no-export", action="store_true")
@@ -145,6 +149,13 @@ def main():
     model = (build_sparse(args) if args.sparse else build(args)).to(dev)
     params = sum(p.numel() for p in model.parameters())
     print(f"{params:,} stored values", flush=True)
+    base, full = None, model  # full: what is scored, this model alone or first stage + this model
+    if args.base_zip:
+        base = Frozen(Path(args.base_zip).expanduser(), args.base_finest).to(dev).eval()
+        print(f"first stage {args.base_zip}: held-out {accuracy(base, xv, yv):.4f}", flush=True)
+
+        def full(a):
+            return model(a) + args.base_weight * base(a)
     kw = {"betas": (0.9, 0.99), "eps": 1e-15}
     if args.sparse:  # the tables get sparse gradients: only the rows a batch reads are updated
         opts = [torch.optim.SparseAdam(list(model.encoder.parameters()), lr=args.lr_enc, **kw),
@@ -170,6 +181,9 @@ def main():
         if args.jitter_km > 0:
             n = torch.randn(len(xb), 2, device=dev) * args.jitter_km
             xb = shift(xb, n[:, 0], n[:, 1])
+        lg = fwd(xb)
+        if base is not None:  # the first stage's logits are a fixed offset: no gradient reaches it
+            lg = lg + args.base_weight * base(xb)
         if args.soft:
             c1, t3 = yg[ig].long(), tg[ig]
             p1, p2 = t3[:, 1].float() / 255, t3[:, 2].float() / 255
@@ -179,12 +193,12 @@ def main():
             tgt[:len(ig)].scatter_(1, c1[:, None], p1[:, None])
             tgt[:len(ig)] /= tgt[:len(ig)].sum(1, keepdim=True)
             tgt[len(ig):].scatter_(1, yt[it][:, None], 1.0)
-            loss = -(tgt * fwd(xb).log_softmax(1)).sum(1).mean()
+            loss = -(tgt * lg.log_softmax(1)).sum(1).mean()
         elif args.focal > 0:
-            ce = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])), reduction="none")
+            ce = F.cross_entropy(lg, torch.cat((yg[ig].long(), yt[it])), reduction="none")
             loss = ((1 - torch.exp(-ce.detach())) ** args.focal * ce).mean()
         else:
-            loss = F.cross_entropy(fwd(xb), torch.cat((yg[ig].long(), yt[it])))
+            loss = F.cross_entropy(lg, torch.cat((yg[ig].long(), yt[it])))
         for o in opts:
             o.zero_grad(set_to_none=True)
         loss.backward()
@@ -194,23 +208,24 @@ def main():
         if step % args.eval_every == 0 or step == args.steps:
             model.eval()
             log.append({"step": step, "loss": round(loss.item(), 4),
-                        "acc_heldout_5km": round(accuracy(model, xv, yv), 4),
-                        "acc_test_2655": round(accuracy(model, tx, ty), 4),
-                        "fidelity_seen": round(accuracy(model, xg[sub], yg[sub]), 4),
-                        "fidelity_unseen": round(accuracy(model, xg[hold], yg[hold]), 4),
-                        "acc_true_5km_train": round(accuracy(model, xt[:500_000], yt[:500_000]), 4),
+                        "acc_heldout_5km": round(accuracy(full, xv, yv), 4),
+                        "acc_test_2655": round(accuracy(full, tx, ty), 4),
+                        "fidelity_seen": round(accuracy(full, xg[sub], yg[sub]), 4),
+                        "fidelity_unseen": round(accuracy(full, xg[hold], yg[hold]), 4),
+                        "acc_true_5km_train": round(accuracy(full, xt[:500_000], yt[:500_000]), 4),
                         "sec": round(time.time() - t0, 1)})
             model.train()
             print(log[-1], flush=True)
     if not args.lean:
         torch.save(model.state_dict(), out / "model.pt")
     model.eval()
-    acc5 = accuracy(model, x5.to(dev), y5.to(dev))
+    acc5 = accuracy(full, x5.to(dev), y5.to(dev))
     metrics = {
         "run_id": os.environ.get("RUN_ID"), "args": vars(args), "stored_values": params, "random_points": n_all,
-        "acc_heldout_5km": accuracy(model, xv, yv), "heldout_points": len(yv), "heldout_is_honest": not args.use_val_labels,
-        "acc_test_2655": accuracy(model, tx, ty), "fidelity_seen": accuracy(model, xg[sub], yg[sub]),
-        "fidelity_unseen": accuracy(model, xg[hold], yg[hold]),
+        "scored": "first stage + this model (the export below is this model alone)" if base is not None else "this model",
+        "acc_heldout_5km": accuracy(full, xv, yv), "heldout_points": len(yv), "heldout_is_honest": not args.use_val_labels,
+        "acc_test_2655": accuracy(full, tx, ty), "fidelity_seen": accuracy(full, xg[sub], yg[sub]),
+        "fidelity_unseen": accuracy(full, xg[hold], yg[hold]),
         "acc_5km": acc5, "errors_5km": round((1 - acc5) * len(y5)), "train_seconds": round(time.time() - t0, 1), "log": log,
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=2))

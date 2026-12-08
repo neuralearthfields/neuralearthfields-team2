@@ -11,7 +11,9 @@ Writes model.onnx and submission.zip into $OUT_DIR and reports the agreement wit
 import argparse
 import copy
 import json
+import math
 import os
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -69,6 +71,56 @@ class Int8Grid(HalfGrid):
 
     def rows(self, i, idx):  # Gather, then Cast and Mul
         return torch.nn.functional.embedding(idx, getattr(self, f"table{i}")).float() * getattr(self, f"scale{i}")
+
+
+class Frozen(nn.Module):
+    """A finished int8 student read back from its submission.zip, weights fixed.
+
+    It is the first stage of a pair: a second student is trained on top of its logits (sat_student --base-zip) and
+    interp_andrea.ensemble packs both into one ONNX that adds the two. `finest` and `base` are the first student's
+    grid options (the level resolutions are not stored as tensors); the never-hashed table sizes check them.
+    """
+
+    def __init__(self, zip_path, finest, base=16):
+        super().__init__()
+        import onnx
+        from onnx import numpy_helper
+
+        with tempfile.TemporaryDirectory() as d:
+            with zipfile.ZipFile(zip_path) as z:
+                z.extractall(d)
+            init = {t.name: t for t in onnx.load(str(Path(d) / "model.onnx")).graph.initializer}
+
+        def get(name):
+            return torch.from_numpy(numpy_helper.to_array(init.pop(name)).copy())
+
+        levels = sum(k.startswith("encoder.table") for k in init)
+        growth = math.exp((math.log(finest) - math.log(base)) / max(levels - 1, 1))
+        enc = Int8Grid.__new__(Int8Grid)
+        nn.Module.__init__(enc)
+        enc.res = [int(round(base * growth**i)) for i in range(levels)]
+        for i in range(levels):
+            enc.register_buffer(f"table{i}", get(f"encoder.table{i}"))
+            enc.register_buffer(f"scale{i}", get(f"encoder.scale{i}"))
+        enc.size = [len(getattr(enc, f"table{i}")) for i in range(levels)]
+        t = max(enc.size)
+        assert enc.size == [min(t, 2 * r * (r + 1)) for r in enc.res], "finest / base do not match this model's tables"
+        enc.dense = [2 * r * (r + 1) <= t for r in enc.res]
+        enc.out_dim = sum(getattr(enc, f"table{i}").shape[1] for i in range(levels))
+        ks = sorted(int(k.split(".")[1]) for k in init if k.startswith("head.") and k.endswith(".weight"))
+        layers = []
+        for j, k in enumerate(ks):
+            w, b = get(f"head.{k}.weight"), get(f"head.{k}.bias")
+            lin = nn.Linear(w.shape[1], w.shape[0])
+            lin.weight.data, lin.bias.data = w, b
+            layers += [lin] + ([nn.ReLU()] if j < len(ks) - 1 else [])
+        self.encoder, self.head = enc, nn.Sequential(*layers)
+        for p in self.parameters():
+            p.requires_grad_(False)
+
+    @torch.no_grad()
+    def forward(self, coords):
+        return self.head(self.encoder(coords))
 
 
 def inline(path):
